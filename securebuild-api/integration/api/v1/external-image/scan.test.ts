@@ -451,6 +451,20 @@ describe('Read endpoints /scan, /scan-summary, /sbom', () => {
       expect(Array.isArray(data.packages)).toBe(true);
       expect(Array.isArray(data.relationships)).toBe(true);
     });
+
+    it('returns a unified SBOM for authorized image references', async () => {
+      const params = new URLSearchParams({
+        digest: digest(),
+        image_url: image(),
+        arch: 'amd64',
+      });
+      const res = await env.client.get(`/api/v1/external-image/sbom?${params}`);
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('X-SecureBuild-Image_Count')).toBe('1');
+      expect(res.headers.get('X-SecureBuild-Image_Digest')).toBe(digest());
+      expect(res.data.packages.length).toBeGreaterThan(0);
+    });
   });
 
   describe('Phase 3 — Auth', () => {
