@@ -1245,6 +1245,8 @@ export const getBatchExternalImageScanSummaries = traceFunction('lib.externalima
   })
 })
 
+const sbomReadConcurrency = 8
+
 /**
  * Batch query to get SBOM data for multiple image digests.
  * Only returns results for digests owned by the given team (via
@@ -1272,7 +1274,7 @@ export const getBatchExternalSboms = traceFunction('lib.externalimage.getBatchEx
     // Single query that:
     // 1. Queries external_image_sbom for SBOM metadata (no blob column)
     // 2. Filters by architecture and digest array
-    // 3. Validates team access via external_image_team join
+    // 3. Validates team access without multiplying rows when several tags share a digest
     // 4. Returns metadata for all requested digests in one query
 
     const query = `
@@ -1287,16 +1289,19 @@ export const getBatchExternalSboms = traceFunction('lib.externalimage.getBatchEx
       FROM external_image_sbom esbom
         LEFT JOIN external_image_sbom_platform_status esbom_status
           ON esbom_status.digest = esbom.digest AND esbom_status.arch = esbom.arch
-        INNER JOIN external_image_tag etag
-          ON etag.digest = esbom.digest
-        INNER JOIN external_image_team eteam
-          ON eteam.team_id = $1
-          AND eteam.registry = etag.registry
-          AND eteam.image_name = etag.image_name
-          AND eteam.image_tag = etag.image_tag
       WHERE
         esbom.arch = $2
         AND esbom.digest = ANY($3)
+        AND EXISTS (
+          SELECT 1
+          FROM external_image_tag etag
+          INNER JOIN external_image_team eteam
+            ON eteam.team_id = $1
+            AND eteam.registry = etag.registry
+            AND eteam.image_name = etag.image_name
+            AND eteam.image_tag = etag.image_tag
+          WHERE etag.digest = esbom.digest
+        )
     `
 
     const result = await db.query(query, [teamId, arch, digests])
@@ -1304,24 +1309,30 @@ export const getBatchExternalSboms = traceFunction('lib.externalimage.getBatchEx
     // Build a map of "digest" -> SBOM result, fetching blob content from object store
     const resultMap = new Map<string, BatchSbomResult>()
 
-    for (const row of result.rows) {
-      let sbomContent: string | null = null
-      if (row.sbom_status === 'succeeded' && row.is_in_object_store) {
-        try {
-          sbomContent = await getSBOM(row.digest, row.arch)
-        } catch (err) {
-          throw new Error(`getBatchExternalSboms: failed to fetch sbom blob for digest=${row.digest} arch=${row.arch}: ${err}`)
+    for (let start = 0; start < result.rows.length; start += sbomReadConcurrency) {
+      const batch = result.rows.slice(start, start + sbomReadConcurrency)
+      const entries = await Promise.all(batch.map(async (row): Promise<BatchSbomResult> => {
+        let sbomContent: string | null = null
+        if (row.sbom_status === 'succeeded' && row.is_in_object_store) {
+          try {
+            sbomContent = await getSBOM(row.digest, row.arch)
+          } catch (err) {
+            throw new Error(`getBatchExternalSboms: failed to fetch sbom blob for digest=${row.digest} arch=${row.arch}: ${err}`)
+          }
         }
+        return {
+          digest: row.digest,
+          arch: row.arch,
+          sbom: sbomContent,
+          source: row.source,
+          sbomCreatedAt: row.sbom_created_at,
+          imageSizeBytes: parseInt(row.image_size_bytes || '0'),
+          hasAccess: true,
+        }
+      }))
+      for (const entry of entries) {
+        resultMap.set(entry.digest, entry)
       }
-      resultMap.set(row.digest, {
-        digest: row.digest,
-        arch: row.arch,
-        sbom: sbomContent,
-        source: row.source,
-        sbomCreatedAt: row.sbom_created_at,
-        imageSizeBytes: parseInt(row.image_size_bytes || '0'),
-        hasAccess: true,
-      })
     }
 
     // For image digests not found in the result (no access or doesn't exist),
