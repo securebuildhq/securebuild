@@ -1,0 +1,24 @@
+securebuild-api/lib/externalimage/externalimage.ts
+  s_8f988eb7832024::t_2abb98d4816bb8 1277,1295-1304,1317,1319-1321,1332
+  s_8f988eb7832024::t_bc5505ac5a9866 1248-1249,1312-1316,1318,1322-1330,1333-1334
+securebuild-api/integration/api/v1/external-image/scan.test.ts
+  s_8f988eb7832024::t_4cf1c49de64848 454-467
+securebuild-api/lib/externalimage/externalimage-sbom.test.ts
+  s_8f988eb7832024::t_421059c7309452 1-50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "fe4cbd1238ff2067a51f0c7457f3feda35b7f067",
+  "prompts": {},
+  "sessions": {
+    "s_8f988eb7832024": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26176-5f5e-7c51-9163-8cd918a594a8",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Olivia Campbell <olivia.susan.campbell@gmail.com>"
+    }
+  }
+}
