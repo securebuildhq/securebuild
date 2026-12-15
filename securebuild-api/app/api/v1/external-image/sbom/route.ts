@@ -3,7 +3,7 @@ import { parseImageRef, type ExternalImageArchitecture } from "@/lib/externalima
 import { NextRequest, NextResponse } from "next/server"
 import { findServiceAccountWithValue } from "@/lib/team/service-account"
 import { summarizeSBOM } from "@/lib/sbom/summary"
-import { mergeSBOMs, summarizeMergedSBOMs } from "@/lib/sbom/merger"
+import { mergeSBOMs, summarizeMergedSBOMs, UnsupportedSBOMFormatError } from "@/lib/sbom/merger"
 import { traceFunction, withTrace } from "@/lib/observability/tracing"
 
 
@@ -185,7 +185,8 @@ const handleMultipleImages = traceFunction('api.external_image.sbom.handleMultip
       : new NextResponse(mergeSBOMs(sbomStrings), { headers: { 'Content-Type': 'application/json' } })
   } catch (error) {
     console.error('Failed to merge SBOMs:', error)
-    return NextResponse.json({ error: 'Failed to merge SBOMs' }, { status: 500 })
+    const message = error instanceof UnsupportedSBOMFormatError ? error.message : 'Failed to merge SBOMs'
+    return NextResponse.json({ error: message }, { status: 500 })
   }
 
   // Set headers for multiple images

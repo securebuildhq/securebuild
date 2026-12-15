@@ -3,6 +3,7 @@ export interface SBOMSummary {
   components: number;
   dependencies: number;
   generatedAt?: string;
+  /** Display text with the first SPDX tool or the joined CycloneDX tool names. */
   tool?: string;
 }
 

@@ -113,8 +113,14 @@ describe('batch SBOM response', () => {
       ['sha256:first', result('sha256:first', sbom('shared'))],
       ['sha256:second', result('sha256:second', sbom('shared'))],
     ]));
+    const serialize = jest.spyOn(JSON, 'stringify');
+    const serializedReports = () => serialize.mock.calls.filter(([value]) => (
+      typeof value === 'object' && value !== null && 'packages' in value && 'relationships' in value
+    ));
+
     const document = await (await GET(request('arm64'))).json();
-    const serialize = jest.spyOn(merger, 'mergeSBOMs');
+    expect(serializedReports()).toHaveLength(1);
+    serialize.mockClear();
     const response = await GET(request('arm64', true));
 
     expect(response.status).toBe(200);
@@ -128,7 +134,7 @@ describe('batch SBOM response', () => {
       generatedAt: expect.any(String),
       tool: 'SecureBuild SBOM Merger',
     });
-    expect(serialize).not.toHaveBeenCalled();
+    expect(serializedReports()).toHaveLength(0);
     expect(getBatchExternalSboms).toHaveBeenLastCalledWith(
       'test-team', ['sha256:first', 'sha256:second'], 'aarch64',
     );
@@ -245,6 +251,27 @@ describe('batch SBOM response', () => {
 
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'No SBOMs found for the requested images' });
+  });
+
+  it.each([
+    { mode: 'full report', summaryOnly: false },
+    { mode: 'summary', summaryOnly: true },
+  ])('explains why a mixed-format merge cannot return a $mode', async ({ summaryOnly }) => {
+    const cycloneDX = JSON.stringify({
+      bomFormat: 'CycloneDX',
+      specVersion: '1.6',
+      components: [{ name: 'package' }],
+      dependencies: [],
+    });
+    jest.mocked(getBatchExternalSboms).mockResolvedValue(new Map([
+      ['sha256:first', result('sha256:first', sbom('first'))],
+      ['sha256:second', result('sha256:second', cycloneDX)],
+    ]));
+
+    const response = await GET(request('arm64', summaryOnly));
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'Multi-image SBOM merges require SPDX JSON with packages and relationships' });
   });
 
   it('returns a JSON 500 when the only available SBOM has malformed JSON', async () => {

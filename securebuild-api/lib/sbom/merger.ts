@@ -159,14 +159,32 @@ export function summarizeMergedSBOMs(sbomStrings: string[]): SBOMSummary {
   return summarizeSBOM(document);
 }
 
+export class UnsupportedSBOMFormatError extends Error {}
+
+function isMergeableSPDX(value: unknown): value is SPDXDocument {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const document = value as Partial<SPDXDocument>;
+  return typeof document.spdxVersion === 'string' &&
+    document.spdxVersion.startsWith('SPDX-') &&
+    Array.isArray(document.packages) &&
+    Array.isArray(document.relationships);
+}
+
 function mergeSBOMDocuments(sbomStrings: string[]): SPDXDocument {
   const documents = sbomStrings.map((source, index) => {
+    let document: unknown;
     try {
-      return JSON.parse(source) as SPDXDocument;
+      document = JSON.parse(source);
     } catch (error) {
       console.warn(`Failed to parse SBOM document ${index}:`, error);
       throw new Error(`Failed to parse SBOM document ${index}: ${error}`);
     }
+    if (!isMergeableSPDX(document)) {
+      throw new UnsupportedSBOMFormatError('Multi-image SBOM merges require SPDX JSON with packages and relationships');
+    }
+    return document;
   });
   return createMergedDocument(documents);
 }
