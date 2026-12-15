@@ -77,6 +77,7 @@ type ImageScanResult struct {
 type ImageScanResultSummary struct {
 	Counts      ImageScanResult `json:"counts"`
 	FixedCounts ImageScanResult `json:"fixed_counts"`
+	Descriptor  *ScanDescriptor `json:"descriptor,omitempty"`
 }
 
 type ScanDescriptor struct {
