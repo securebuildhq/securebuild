@@ -1,0 +1,26 @@
+securebuild-api/app/api/v1/external-image/sbom/route.ts
+  s_2b1f8a4f539102::t_a31d62346c88af 6,188-189
+securebuild-api/app/api/v1/external-image/sbom/route.test.ts
+  s_2b1f8a4f539102::t_a31d62346c88af 116-120,122-123,137,256-274
+  s_2b1f8a4f539102::t_0f3b55deed42e1 275-276
+securebuild-api/lib/sbom/summary.ts
+  s_2b1f8a4f539102::t_a31d62346c88af 6
+securebuild-api/lib/sbom/merger.ts
+  s_2b1f8a4f539102::t_a31d62346c88af 162-174,177,179,184-187
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3cd008b4206ee4228fe8f03dc2033bebb8ddca82",
+  "prompts": {},
+  "sessions": {
+    "s_2b1f8a4f539102": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27646-6bda-7423-9cb2-7523dede2ea5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Olivia Campbell <olivia.susan.campbell@gmail.com>"
+    }
+  }
+}
