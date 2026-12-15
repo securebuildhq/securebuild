@@ -47,16 +47,16 @@ function result(digest: string, body: string | null): BatchSbomResult {
   };
 }
 
-function request(arch?: string): NextRequest {
+function request(arch?: string, summaryOnly = false): NextRequest {
   const architectureQuery = arch ? `&arch=${encodeURIComponent(arch)}` : '';
-  return new NextRequest(`http://localhost/api/v1/external-image/sbom?digest=sha256:first&digest=sha256:second${architectureQuery}`, {
+  return new NextRequest(`http://localhost/api/v1/external-image/sbom?digest=sha256:first&digest=sha256:second${architectureQuery}${summaryOnly ? '&summary=true' : ''}`, {
     headers: { Authorization: 'Bearer test-token' },
   });
 }
 
-function singleRequest(arch?: string): NextRequest {
+function singleRequest(arch?: string, summaryOnly = false): NextRequest {
   const architectureQuery = arch ? `&arch=${encodeURIComponent(arch)}` : '';
-  return new NextRequest(`http://localhost/api/v1/external-image/sbom?digest=sha256:first${architectureQuery}`, {
+  return new NextRequest(`http://localhost/api/v1/external-image/sbom?digest=sha256:first${architectureQuery}${summaryOnly ? '&summary=true' : ''}`, {
     headers: { Authorization: 'Bearer test-token' },
   });
 }
@@ -106,6 +106,60 @@ describe('batch SBOM response', () => {
       ['sha256:first', 'sha256:second'],
       'x86_64',
     );
+  });
+
+  it('summarizes the deduplicated merge without serializing the full report', async () => {
+    jest.mocked(getBatchExternalSboms).mockResolvedValue(new Map([
+      ['sha256:first', result('sha256:first', sbom('shared'))],
+      ['sha256:second', result('sha256:second', sbom('shared'))],
+    ]));
+    const serialize = jest.spyOn(JSON, 'stringify');
+    const serializedReports = () => serialize.mock.calls.filter(([value]) => (
+      typeof value === 'object' && value !== null && 'packages' in value && 'relationships' in value
+    ));
+
+    const document = await (await GET(request('arm64'))).json();
+    expect(serializedReports()).toHaveLength(1);
+    serialize.mockClear();
+    const response = await GET(request('arm64', true));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('X-SecureBuild-Architecture')).toBe('arm64');
+    expect(response.headers.get('X-SecureBuild-SBOM_Source')).toBe('syft,syft');
+    expect(document.packages).toHaveLength(1);
+    expect(await response.json()).toEqual({
+      format: 'SPDX 2.3',
+      components: document.packages.length,
+      dependencies: document.relationships.length,
+      generatedAt: expect.any(String),
+      tool: 'SecureBuild SBOM Merger',
+    });
+    expect(serializedReports()).toHaveLength(0);
+    expect(getBatchExternalSboms).toHaveBeenLastCalledWith(
+      'test-team', ['sha256:first', 'sha256:second'], 'aarch64',
+    );
+  });
+
+  it('summarizes a single CycloneDX SBOM for the requested architecture', async () => {
+    jest.mocked(teamOwnsDigest).mockResolvedValue(true);
+    jest.mocked(getExternalImageSBOM).mockResolvedValue({
+      sbom: JSON.stringify({
+        bomFormat: 'CycloneDX',
+        specVersion: '1.6',
+        components: [{ name: 'package' }],
+        dependencies: [],
+        metadata: { timestamp: '2026-10-05T00:00:00Z', tools: { components: [{ name: 'test' }] } },
+      }),
+      source: 'syft',
+    });
+
+    const response = await GET(singleRequest('arm64', true));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      format: 'CycloneDX 1.6', components: 1, dependencies: 0,
+      generatedAt: '2026-10-05T00:00:00Z', tool: 'test',
+    });
+    expect(getExternalImageSBOM).toHaveBeenCalledWith('sha256:first', 'aarch64');
   });
 
   it('returns merged SBOMs for the requested architecture', async () => {
@@ -197,6 +251,27 @@ describe('batch SBOM response', () => {
 
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'No SBOMs found for the requested images' });
+  });
+
+  it.each([
+    { mode: 'full report', summaryOnly: false },
+    { mode: 'summary', summaryOnly: true },
+  ])('explains why a mixed-format merge cannot return a $mode', async ({ summaryOnly }) => {
+    const cycloneDX = JSON.stringify({
+      bomFormat: 'CycloneDX',
+      specVersion: '1.6',
+      components: [{ name: 'package' }],
+      dependencies: [],
+    });
+    jest.mocked(getBatchExternalSboms).mockResolvedValue(new Map([
+      ['sha256:first', result('sha256:first', sbom('first'))],
+      ['sha256:second', result('sha256:second', cycloneDX)],
+    ]));
+
+    const response = await GET(request('arm64', summaryOnly));
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'Multi-image SBOM merges require SPDX JSON with packages and relationships' });
   });
 
   it('returns a JSON 500 when the only available SBOM has malformed JSON', async () => {

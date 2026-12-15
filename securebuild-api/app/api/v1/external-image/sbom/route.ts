@@ -2,7 +2,8 @@ import { getExternalImageDigestForTag, getExternalImageSBOM, getBatchExternalSbo
 import { parseImageRef, type ExternalImageArchitecture } from "@/lib/externalimage/registry"
 import { NextRequest, NextResponse } from "next/server"
 import { findServiceAccountWithValue } from "@/lib/team/service-account"
-import { mergeSBOMs } from "@/lib/sbom/merger"
+import { summarizeSBOM } from "@/lib/sbom/summary"
+import { mergeSBOMs, summarizeMergedSBOMs, UnsupportedSBOMFormatError } from "@/lib/sbom/merger"
 import { traceFunction, withTrace } from "@/lib/observability/tracing"
 
 
@@ -48,6 +49,7 @@ export async function GET(request: NextRequest) {
       const digests = searchParams.getAll('digest') // Single or multiple digests
       const imageURLs = searchParams.getAll('image_url') // Single or multiple image URLs
       const arch = searchParams.get('arch')
+      const summaryOnly = searchParams.get('summary') === 'true'
 
       let dbArch: ExternalImageArchitecture | undefined
       if (arch === 'amd64') {
@@ -75,11 +77,11 @@ export async function GET(request: NextRequest) {
 
       // Handle single image (backwards compatibility)
       if (digests.length + imageURLs.length === 1) {
-        return await handleSingleImage(teamId, digests[0] || null, imageURLs[0] || null, dbArch, arch)
+        return await handleSingleImage(teamId, digests[0] || null, imageURLs[0] || null, dbArch, arch, summaryOnly)
       }
 
       // Handle multiple images
-      return await handleMultipleImages(teamId, digests, imageURLs, dbArch, arch)
+      return await handleMultipleImages(teamId, digests, imageURLs, dbArch, arch, summaryOnly)
     } catch (error) {
       console.error('Error retrieving SBOM:', error)
       span?.setAttribute('error.message', error instanceof Error ? error.message : String(error))
@@ -91,7 +93,7 @@ export async function GET(request: NextRequest) {
   })
 }
 
-const handleSingleImage = traceFunction('api.external_image.sbom.handleSingleImage', async (teamId: string, digestParam: string | null, imageURL: string | null, dbArch?: ExternalImageArchitecture, responseArch?: string | null): Promise<NextResponse> => {
+const handleSingleImage = traceFunction('api.external_image.sbom.handleSingleImage', async (teamId: string, digestParam: string | null, imageURL: string | null, dbArch?: ExternalImageArchitecture, responseArch?: string | null, summaryOnly = false): Promise<NextResponse> => {
   let digest = digestParam
   // If we have an image URL, validate access and get digest
   if (imageURL) {
@@ -129,7 +131,8 @@ const handleSingleImage = traceFunction('api.external_image.sbom.handleSingleIma
     return NextResponse.json({ error: 'SBOM not found' }, { status: 404 })
   }
 
-  const response = NextResponse.json(JSON.parse(sbom))
+  const document = JSON.parse(sbom)
+  const response = NextResponse.json(summaryOnly ? summarizeSBOM(document) : document)
 
   if (source) {
     response.headers.set('X-SecureBuild-SBOM_Source', source)
@@ -151,7 +154,7 @@ const handleSingleImage = traceFunction('api.external_image.sbom.handleSingleIma
     })
   })
 
-const handleMultipleImages = traceFunction('api.external_image.sbom.handleMultipleImages', async (teamId: string, inputDigests: string[], inputImages: string[], dbArch?: ExternalImageArchitecture, responseArch?: string | null): Promise<NextResponse> => {
+const handleMultipleImages = traceFunction('api.external_image.sbom.handleMultipleImages', async (teamId: string, inputDigests: string[], inputImages: string[], dbArch?: ExternalImageArchitecture, responseArch?: string | null, summaryOnly = false): Promise<NextResponse> => {
   const results = await batchListSboms(teamId, inputDigests, inputImages, dbArch);
 
   const sbomStrings: string[] = []
@@ -175,19 +178,16 @@ const handleMultipleImages = traceFunction('api.external_image.sbom.handleMultip
     return NextResponse.json({ error: 'No SBOMs found for the requested images' }, { status: 404 })
   }
 
-  // Merge SBOMs
-  let mergedSbom: string
+  let response: NextResponse
   try {
-    mergedSbom = mergeSBOMs(sbomStrings)
+    response = summaryOnly
+      ? NextResponse.json(summarizeMergedSBOMs(sbomStrings))
+      : new NextResponse(mergeSBOMs(sbomStrings), { headers: { 'Content-Type': 'application/json' } })
   } catch (error) {
     console.error('Failed to merge SBOMs:', error)
-    return NextResponse.json({ error: 'Failed to merge SBOMs' }, { status: 500 })
+    const message = error instanceof UnsupportedSBOMFormatError ? error.message : 'Failed to merge SBOMs'
+    return NextResponse.json({ error: message }, { status: 500 })
   }
-
-  // The merger already serialized the document; avoid allocating it again.
-  const response = new NextResponse(mergedSbom, {
-    headers: { 'Content-Type': 'application/json' },
-  })
 
   // Set headers for multiple images
   if (sbomSources.length > 0) {

@@ -1,3 +1,5 @@
+import { summarizeSBOM, type SBOMSummary } from "./summary";
+
 /**
  * SBOM Merger - Merges multiple SPDX SBOM documents into a single combined document
  */
@@ -142,30 +144,49 @@ export function mergeSBOMs(sbomStrings: string[]): string {
     return sbomStrings[0];
   }
 
-  console.log(`Merging ${sbomStrings.length} SBOMs`);
-
-  const sbomDocs: SPDXDocument[] = [];
-  
-  // Parse all SBOM documents
-  for (let i = 0; i < sbomStrings.length; i++) {
-    try {
-      const doc = JSON.parse(sbomStrings[i]) as SPDXDocument;
-      sbomDocs.push(doc);
-    } catch (error) {
-      console.warn(`Failed to parse SBOM document ${i}:`, error);
-      throw new Error(`Failed to parse SBOM document ${i}: ${error}`);
-    }
-  }
-
-  // Create merged document
-  const merged = createMergedDocument(sbomDocs);
-
-  // Convert back to JSON
+  const merged = mergeSBOMDocuments(sbomStrings);
   const mergedJSON = JSON.stringify(merged, null, 2);
 
   console.log(`Successfully merged SBOMs - Total packages: ${merged.packages.length}, Total relationships: ${merged.relationships.length}`);
 
   return mergedJSON;
+}
+
+export function summarizeMergedSBOMs(sbomStrings: string[]): SBOMSummary {
+  const document = sbomStrings.length === 1
+    ? JSON.parse(sbomStrings[0])
+    : mergeSBOMDocuments(sbomStrings);
+  return summarizeSBOM(document);
+}
+
+export class UnsupportedSBOMFormatError extends Error {}
+
+function isMergeableSPDX(value: unknown): value is SPDXDocument {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const document = value as Partial<SPDXDocument>;
+  return typeof document.spdxVersion === 'string' &&
+    document.spdxVersion.startsWith('SPDX-') &&
+    Array.isArray(document.packages) &&
+    Array.isArray(document.relationships);
+}
+
+function mergeSBOMDocuments(sbomStrings: string[]): SPDXDocument {
+  const documents = sbomStrings.map((source, index) => {
+    let document: unknown;
+    try {
+      document = JSON.parse(source);
+    } catch (error) {
+      console.warn(`Failed to parse SBOM document ${index}:`, error);
+      throw new Error(`Failed to parse SBOM document ${index}: ${error}`);
+    }
+    if (!isMergeableSPDX(document)) {
+      throw new UnsupportedSBOMFormatError('Multi-image SBOM merges require SPDX JSON with packages and relationships');
+    }
+    return document;
+  });
+  return createMergedDocument(documents);
 }
 
 /**
