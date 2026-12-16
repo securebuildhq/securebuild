@@ -4,7 +4,13 @@ import { NextRequest, NextResponse } from "next/server"
 import { findServiceAccountWithValue } from "@/lib/team/service-account"
 import { traceFunction, withTrace } from "@/lib/observability/tracing"
 
+type ScanDescriptor = {
+  name: string
+  version: string
+}
+
 type ImageScanResultDetails = {
+  descriptor?: ScanDescriptor
   counts: SeverityCounts
   fixed_counts?: SeverityCounts
 }
@@ -24,11 +30,15 @@ type SummaryEntry = {
   digest_first_seen_at: string | null
   counts: SeverityCounts
   fixed_counts?: SeverityCounts
+  descriptor?: ScanDescriptor
   not_found: boolean
   image_size_bytes: number
   scan_status: string | null
   scan_status_message: string | null
   scan_status_updated_at: string | null
+  sbom_status: string | null
+  sbom_status_message: string | null
+  sbom_status_updated_at: string | null
 }
 
 function emptyCounts(): SeverityCounts {
@@ -40,7 +50,7 @@ interface RequestBody {
   images?: string[];
 }
 
-// parsed_results stores a compact { counts, fixed_counts } object for new
+// parsed_results stores compact counts, fixed counts, and scanner metadata for new
 // scans. The parser below also accepts legacy rows containing either flat
 // counts or { counts } without fixed_counts.
 
@@ -198,6 +208,7 @@ const batchListScanSummaries = traceFunction('api.external_image.scan_summary.ba
 
     let parsedResult: SeverityCounts | null = null
     let parsedFixedResult: SeverityCounts | null = null
+    let descriptor: ScanDescriptor | undefined
     const storedResult = scanData?.parsedResults || (digest ? fallbackResults.get(digest)?.scanResult : null)
     if (storedResult) {
       try {
@@ -205,6 +216,7 @@ const batchListScanSummaries = traceFunction('api.external_image.scan_summary.ba
         if ('counts' in stored) {
           parsedResult = stored.counts
           parsedFixedResult = stored.fixed_counts || null
+          descriptor = stored.descriptor
         } else {
           parsedResult = stored
         }
@@ -221,11 +233,15 @@ const batchListScanSummaries = traceFunction('api.external_image.scan_summary.ba
       digest_first_seen_at: scanData?.digestFirstSeenAt || null,
       counts: parsedResult || emptyCounts(),
       ...(parsedFixedResult ? { fixed_counts: parsedFixedResult } : {}),
+      ...(descriptor ? { descriptor } : {}),
       not_found: scanData === null,
       image_size_bytes: scanData?.imageSizeBytes || 0,
       scan_status: scanData?.scanStatus || null,
       scan_status_message: scanData?.scanStatusMessage || null,
       scan_status_updated_at: scanData?.scanStatusUpdatedAt || null,
+      sbom_status: scanData?.sbomStatus || null,
+      sbom_status_message: scanData?.sbomStatusMessage || null,
+      sbom_status_updated_at: scanData?.sbomStatusUpdatedAt || null,
     })
   }
 

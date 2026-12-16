@@ -290,10 +290,14 @@ func ParseScanResultDetails(scanResult string) (*types.ImageScanResultDetails, e
 // when every value is zero so readers can distinguish "no fixable CVEs" from
 // older rows where fixability data is unavailable.
 func MarshalScanResultSummary(details *types.ImageScanResultDetails) ([]byte, error) {
-	return json.Marshal(types.ImageScanResultSummary{
+	summary := types.ImageScanResultSummary{
 		Counts:      details.Counts,
 		FixedCounts: details.FixedCounts,
-	})
+	}
+	if details.Descriptor != (types.ScanDescriptor{}) {
+		summary.Descriptor = &details.Descriptor
+	}
+	return json.Marshal(summary)
 }
 
 // extractVulnerabilityInfo extracts vulnerability and artifact information from a match object

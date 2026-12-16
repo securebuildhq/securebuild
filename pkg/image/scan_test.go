@@ -204,6 +204,7 @@ func TestMarshalScanResultSummary(t *testing.T) {
 			HighCount:     0,
 			TotalCount:    1,
 		},
+		Descriptor: types.ScanDescriptor{Name: "grype", Version: "0.120.0"},
 	}
 
 	data, err := MarshalScanResultSummary(details)
@@ -215,8 +216,15 @@ func TestMarshalScanResultSummary(t *testing.T) {
 	if err := json.Unmarshal(data, &summary); err != nil {
 		t.Fatalf("unmarshal compact summary: %v", err)
 	}
-	if len(summary) != 2 {
-		t.Fatalf("expected only counts and fixed_counts, got %s", data)
+	if len(summary) != 3 {
+		t.Fatalf("expected only counts, fixed_counts, and descriptor, got %s", data)
+	}
+	var descriptor types.ScanDescriptor
+	if err := json.Unmarshal(summary["descriptor"], &descriptor); err != nil {
+		t.Fatalf("unmarshal descriptor: %v", err)
+	}
+	if descriptor != details.Descriptor {
+		t.Fatalf("descriptor mismatch: want %+v, got %+v", details.Descriptor, descriptor)
 	}
 
 	var counts, fixedCounts types.ImageScanResult

@@ -965,6 +965,9 @@ export interface BatchScanSummaryResult {
   scanStatus: string | null;
   scanStatusMessage: string | null;
   scanStatusUpdatedAt: string | null;
+  sbomStatus: string | null;
+  sbomStatusMessage: string | null;
+  sbomStatusUpdatedAt: string | null;
 }
 
 export interface BatchSbomResult {
@@ -1197,6 +1200,9 @@ export const getBatchExternalImageScanSummaries = traceFunction('lib.externalima
       escan.status AS scan_status,
       escan.scan_status_message,
       escan.scan_status_updated_at,
+      COALESCE(platform_status.status, legacy_status.status) AS sbom_status,
+      COALESCE(platform_status.status_message, legacy_status.status_message) AS sbom_status_message,
+      COALESCE(platform_status.status_updated_at, legacy_status.status_updated_at) AS sbom_status_updated_at,
       (owned.digest IS NOT NULL) AS has_access
     FROM unnest($2::text[]) AS requested(digest)
       LEFT JOIN (
@@ -1216,6 +1222,13 @@ export const getBatchExternalImageScanSummaries = traceFunction('lib.externalima
       LEFT JOIN external_image_sbom esbom
         ON esbom.digest = escan.digest
         AND esbom.arch = escan.arch
+      LEFT JOIN external_image_sbom_platform_status platform_status
+        ON platform_status.digest = owned.digest
+        AND platform_status.arch = $3
+      LEFT JOIN external_image_sbom_status legacy_status
+        ON legacy_status.digest = owned.digest
+        AND $3 = 'x86_64'
+        AND platform_status.digest IS NULL
   `
 
   const queryResult = await db.query(query, [teamId, digests, arch])
@@ -1233,6 +1246,9 @@ export const getBatchExternalImageScanSummaries = traceFunction('lib.externalima
       scanStatus: row.scan_status,
       scanStatusMessage: row.scan_status_message,
       scanStatusUpdatedAt: row.scan_status_updated_at,
+      sbomStatus: row.sbom_status,
+      sbomStatusMessage: row.sbom_status_message,
+      sbomStatusUpdatedAt: row.sbom_status_updated_at,
     })
   }
 

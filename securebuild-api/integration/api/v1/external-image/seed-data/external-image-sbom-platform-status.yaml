@@ -101,3 +101,20 @@ seedData:
         - column: status_updated_at
           value:
             str: "2024-01-01T00:00:20Z"
+    # Owned image whose first SBOM is still queued.
+    - columns:
+        - column: digest
+          value:
+            str: "sha256:unscanned123456789012345678901234567890123456789012345678901"
+        - column: arch
+          value:
+            str: "x86_64"
+        - column: status
+          value:
+            str: "pending"
+        - column: created_at
+          value:
+            str: "2024-01-01T00:00:00Z"
+        - column: status_updated_at
+          value:
+            str: "2024-01-01T00:00:20Z"

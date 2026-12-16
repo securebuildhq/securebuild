@@ -286,6 +286,7 @@ describe('Read endpoints /scan, /scan-summary, /sbom', () => {
       const entry = data[0];
       expect(entry.input).toBe(SUMMARY_ONLY_DIGEST);
       expect(entry.not_found).toBe(false);
+      expect(entry.descriptor).toEqual({ name: 'grype', version: '0.120.0' });
       const counts = entry.counts as Record<string, unknown>;
       expect(counts.critical).toBe(2);
       expect(counts.high).toBe(3);
@@ -301,6 +302,21 @@ describe('Read endpoints /scan, /scan-summary, /sbom', () => {
       expect(fixedCounts.total).toBe(4);
 
       expect(res.headers.get('X-SecureBuild-Result_Count')).toBe('1');
+    });
+
+    it('POST /scan-summary returns SBOM status before a scan exists', async () => {
+      const image = 'test-registry.example.com/test-org/test-image:unscanned';
+      const res = await env.client.post('/api/v1/external-image/scan-summary', {
+        images: [image],
+      });
+      expect(res.status).toBe(200);
+      expect(res.data).toEqual([expect.objectContaining({
+        input: image,
+        last_scanned_at: null,
+        not_found: false,
+        scan_status: null,
+        sbom_status: 'pending',
+      })]);
     });
 
     it('POST /scan-summary preserves missing fixed_counts for legacy rows', async () => {
