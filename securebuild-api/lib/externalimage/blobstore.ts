@@ -72,46 +72,42 @@ async function qualifyObjectKey(key: string): Promise<string> {
   return `${folder}/${key}`;
 }
 
-async function fetchAndDecompress(key: string, bucket: string): Promise<string> {
+async function fetchAndDecompress(key: string, bucket: string, signal?: AbortSignal): Promise<string> {
   const client = await getS3Client();
+  signal?.throwIfAborted();
   const response = await client.send(new GetObjectCommand({
     Bucket: bucket,
     Key: key,
-  }));
+  }), { abortSignal: signal });
 
   if (!response.Body) {
     throw new Error(`object ${key} has no body`);
   }
 
-  const compressed = await response.Body.transformToByteArray();
-  const decompressed = await decompressGzip(compressed);
-  return new TextDecoder().decode(decompressed);
+  // Keep the deadline in effect after S3 returns headers. Cancelling the
+  // pipeline also cancels the response stream while it is being read.
+  const decompressed = response.Body.transformToWebStream().pipeThrough(
+    new DecompressionStream('gzip'), { signal },
+  );
+  return new Response(decompressed).text();
 }
 
-// Minimal gzip decompression using Web APIs (CompressionStream)
-async function decompressGzip(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data.buffer as ArrayBuffer]).stream();
-  const decompressed = stream.pipeThrough(new DecompressionStream('gzip'));
-  const buffer = await new Response(decompressed).arrayBuffer();
-  return new Uint8Array(buffer);
-}
-
-export async function getRawResult(digest: string, arch: string): Promise<string> {
+export async function getRawResult(digest: string, arch: string, signal?: AbortSignal): Promise<string> {
   const bucket = await getParam('R2_IMAGE_SCANS_BUCKET_NAME');
   const key = await getObjectKey(digest, arch, 'raw_result.json.gz');
-  return fetchAndDecompress(key, bucket);
+  return fetchAndDecompress(key, bucket, signal);
 }
 
-export async function getParsedResultsDetails(digest: string, arch: string): Promise<string> {
+export async function getParsedResultsDetails(digest: string, arch: string, signal?: AbortSignal): Promise<string> {
   const bucket = await getParam('R2_IMAGE_SCANS_BUCKET_NAME');
   const key = await getObjectKey(digest, arch, 'parsed_results_details.json.gz');
-  return fetchAndDecompress(key, bucket);
+  return fetchAndDecompress(key, bucket, signal);
 }
 
 /** Fetches a generation-specific scan object using the relative key stored in PostgreSQL. */
-export async function getScanResultObject(key: string): Promise<string> {
+export async function getScanResultObject(key: string, signal?: AbortSignal): Promise<string> {
   const bucket = await getParam('R2_IMAGE_SCANS_BUCKET_NAME');
-  return fetchAndDecompress(await qualifyObjectKey(key), bucket);
+  return fetchAndDecompress(await qualifyObjectKey(key), bucket, signal);
 }
 
 export async function getSBOM(digest: string, arch: string): Promise<string> {

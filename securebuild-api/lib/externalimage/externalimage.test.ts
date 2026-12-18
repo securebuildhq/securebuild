@@ -88,9 +88,9 @@ describe('getBatchExternalImageScans', () => {
     const result = await getBatchExternalImageScans('team', ['selected', 'legacy', 'missing', 'unowned'], 'aarch64', 'raw');
 
     expect(getScanResultObject).toHaveBeenCalledTimes(1);
-    expect(getScanResultObject).toHaveBeenCalledWith('selected/raw');
+    expect(getScanResultObject).toHaveBeenCalledWith('selected/raw', expect.any(AbortSignal));
     expect(getRawResult).toHaveBeenCalledTimes(1);
-    expect(getRawResult).toHaveBeenCalledWith('legacy', 'aarch64');
+    expect(getRawResult).toHaveBeenCalledWith('legacy', 'aarch64', expect.any(AbortSignal));
     expect(getParsedResultsDetails).not.toHaveBeenCalled();
     expect(result.get('selected')).toMatchObject({ scanResult: 'current raw', hasAccess: true });
     expect(result.get('legacy')).toMatchObject({ scanResult: 'legacy raw', scanStatus: 'running', hasAccess: true });
@@ -125,6 +125,46 @@ describe('getBatchExternalImageScans', () => {
     } finally {
       held.resolve();
       await busy;
+    }
+  });
+
+  it('aborts stalled reads and lets a queued batch use the released slots', async () => {
+    jest.useFakeTimers();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const first = digests('first-');
+      const second = digests('second-');
+      useScanRows([...first, ...second, 'healthy'].map(scanRow));
+
+      const read = jest.mocked(getScanResultObject);
+      read.mockImplementation(async key => {
+        if (key === 'healthy/details') return 'healthy scan';
+        // Model a non-cancellable preflight lookup that never returns.
+        return new Promise(() => {});
+      });
+
+      const stalled = Promise.allSettled([
+        getBatchExternalImageScans('team', first, 'x86_64', 'parsed'),
+        getBatchExternalImageScans('team', second, 'x86_64', 'parsed'),
+      ]);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(12);
+      const signals = read.mock.calls.map(([, signal]) => signal);
+
+      const healthy = getBatchExternalImageScans('team', ['healthy'], 'x86_64', 'parsed');
+      await jest.advanceTimersByTimeAsync(9_999);
+      expect(read).toHaveBeenCalledTimes(12);
+      expect(signals.every(signal => signal?.aborted === false)).toBe(true);
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(signals.every(signal => signal?.aborted === true)).toBe(true);
+      expect((await healthy).get('healthy')?.scanResult).toBe('healthy scan');
+      expect(await stalled).toEqual([
+        { status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('Timed out reading scan object') }) },
+        { status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('Timed out reading scan object') }) },
+      ]);
+    } finally {
+      jest.useRealTimers();
     }
   });
 

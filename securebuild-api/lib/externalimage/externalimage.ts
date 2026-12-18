@@ -210,6 +210,7 @@ async function getPublishedScanResult(
   digest: string,
   arch: string,
   format: 'raw' | 'parsed',
+  signal?: AbortSignal,
 ): Promise<string | null> {
   if (!hasPublishedScanResult(row)) {
     return null;
@@ -220,16 +221,17 @@ async function getPublishedScanResult(
     if (!selectedKey) {
       throw new Error(`Selected scan generation ${row.selected_scan_generation_id} has no ${format} object key for digest=${digest} arch=${arch}`);
     }
-    return getScanResultObject(selectedKey);
+    return getScanResultObject(selectedKey, signal);
   }
 
   return format === 'raw'
-    ? getRawResult(digest, arch)
-    : getParsedResultsDetails(digest, arch);
+    ? getRawResult(digest, arch, signal)
+    : getParsedResultsDetails(digest, arch, signal);
 }
 
 const batchScanReadWorkers = 8;
 const maxActiveBatchScanReads = 12;
+const batchScanReadTimeoutMs = 10_000;
 
 let activeBatchScanReads = 0;
 const waitingBatchScanReads: Array<() => void> = [];
@@ -249,6 +251,33 @@ function releaseBatchScanReadSlot(): void {
     next();
   } else {
     activeBatchScanReads--;
+  }
+}
+
+async function getPublishedScanResultWithDeadline(
+  row: PublishedScanResultRow & { digest: string },
+  arch: string,
+  format: 'raw' | 'parsed',
+): Promise<string | null> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(`Timed out reading scan object for digest=${row.digest} arch=${arch}`);
+      controller.abort(error);
+      reject(error);
+    }, batchScanReadTimeoutMs);
+  });
+
+  try {
+    // Bound the slot lifetime even if a preflight lookup such as loading the
+    // object prefix is stuck. Its aborted signal prevents any late S3 request.
+    return await Promise.race([
+      getPublishedScanResult(row, row.digest, arch, format, controller.signal),
+      deadline,
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -272,7 +301,7 @@ async function getPublishedScanResults(
       await acquireBatchScanReadSlot();
       try {
         if (failed) return;
-        results[index] = await getPublishedScanResult(row, row.digest, arch, format);
+        results[index] = await getPublishedScanResultWithDeadline(row, arch, format);
       } catch (error) {
         failed = true;
         throw error;
