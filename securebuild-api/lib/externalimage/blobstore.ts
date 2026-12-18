@@ -54,7 +54,13 @@ async function loadDynamicFolder(): Promise<string> {
 
   // Fetch r2_directory from the dynamic_config table — same source as the Go R2Client
   const db = getDB(await getParam('DB_URI'));
-  const result = await db.query('SELECT value FROM dynamic_config WHERE key = $1', ['r2_directory']);
+  const query = {
+    text: 'SELECT value FROM dynamic_config WHERE key = $1',
+    values: ['r2_directory'],
+    // Bound the shared lookup so its cached promise can clear and be retried.
+    query_timeout: 3_000,
+  };
+  const result = await db.query<{ value: string | null }>(query);
   return result.rows[0]?.value ?? '';
 }
 
