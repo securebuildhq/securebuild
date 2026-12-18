@@ -18,7 +18,7 @@ const params: Params = {
   R2_SECRET_KEY: process.env["R2_SECRET_KEY"] || "",
   R2_ENDPOINT: process.env["R2_ENDPOINT"] || "",
   R2_IMAGE_SCANS_BUCKET_NAME: process.env["R2_IMAGE_SCANS_BUCKET_NAME"] || "",
-  R2_USE_DYNAMIC_FOLDER: process.env["R2_USE_DYNAMIC_FOLDER"] || "true",
+  R2_USE_DYNAMIC_FOLDER: process.env["R2_USE_DYNAMIC_FOLDER"] || "false",
 };
 
 export async function loadParams() {

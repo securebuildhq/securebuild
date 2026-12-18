@@ -1,6 +1,6 @@
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
-import { getDB } from '../data/db';
 import { getParam } from '../data/param';
+import { getR2Folder } from './r2-folder';
 
 let s3Client: S3Client | null = null;
 
@@ -15,7 +15,7 @@ export async function getS3Client(): Promise<S3Client> {
     getParam('R2_ENDPOINT'),
   ]);
 
-  s3Client = new S3Client({
+  s3Client ??= new S3Client({
     region: 'auto',
     endpoint,
     credentials: {
@@ -36,85 +36,60 @@ function stripDigestAlgo(digest: string): string {
   return digest;
 }
 
-let cachedDynamicFolder: string | null = null;
-
-async function getDynamicFolder(): Promise<string> {
-  if (cachedDynamicFolder !== null) {
-    return cachedDynamicFolder;
-  }
-
-  const useDynamic = await getParam('R2_USE_DYNAMIC_FOLDER');
-  if (useDynamic !== 'true') {
-    cachedDynamicFolder = '';
-    return '';
-  }
-
-  // Fetch r2_directory from the dynamic_config table — same source as the Go R2Client
-  const db = getDB(await getParam('DB_URI'));
-  const result = await db.query('SELECT value FROM dynamic_config WHERE key = $1', ['r2_directory']);
-  const folderValue = result.rows.length > 0 ? result.rows[0].value : '';
-  const folder = folderValue ?? '';
-  cachedDynamicFolder = folder;
-  return folder;
-}
-async function getObjectKey(digest: string, arch: string, filename: string): Promise<string> {
-  const folder = await getDynamicFolder();
+function getObjectKey(digest: string, arch: string, filename: string): string {
+  const folder = getR2Folder();
   const prefix = folder ? `${folder}/` : '';
   return `${prefix}${stripDigestAlgo(digest)}/${arch}/${filename}`;
 }
 
-async function qualifyObjectKey(key: string): Promise<string> {
-  const folder = await getDynamicFolder();
+function qualifyObjectKey(key: string): string {
+  const folder = getR2Folder();
   if (!folder || key.startsWith(`${folder}/`)) {
     return key;
   }
   return `${folder}/${key}`;
 }
 
-async function fetchAndDecompress(key: string, bucket: string): Promise<string> {
+async function fetchAndDecompress(key: string, bucket: string, signal?: AbortSignal): Promise<string> {
   const client = await getS3Client();
+  signal?.throwIfAborted();
   const response = await client.send(new GetObjectCommand({
     Bucket: bucket,
     Key: key,
-  }));
+  }), { abortSignal: signal });
 
   if (!response.Body) {
     throw new Error(`object ${key} has no body`);
   }
 
-  const compressed = await response.Body.transformToByteArray();
-  const decompressed = await decompressGzip(compressed);
-  return new TextDecoder().decode(decompressed);
+  // Keep the deadline in effect after S3 returns headers. Cancelling the
+  // pipeline also cancels the response stream while it is being read.
+  const decompressed = response.Body.transformToWebStream().pipeThrough(
+    new DecompressionStream('gzip'), { signal },
+  );
+  return new Response(decompressed).text();
 }
 
-// Minimal gzip decompression using Web APIs (CompressionStream)
-async function decompressGzip(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data.buffer as ArrayBuffer]).stream();
-  const decompressed = stream.pipeThrough(new DecompressionStream('gzip'));
-  const buffer = await new Response(decompressed).arrayBuffer();
-  return new Uint8Array(buffer);
-}
-
-export async function getRawResult(digest: string, arch: string): Promise<string> {
+export async function getRawResult(digest: string, arch: string, signal?: AbortSignal): Promise<string> {
   const bucket = await getParam('R2_IMAGE_SCANS_BUCKET_NAME');
-  const key = await getObjectKey(digest, arch, 'raw_result.json.gz');
-  return fetchAndDecompress(key, bucket);
+  const key = getObjectKey(digest, arch, 'raw_result.json.gz');
+  return fetchAndDecompress(key, bucket, signal);
 }
 
-export async function getParsedResultsDetails(digest: string, arch: string): Promise<string> {
+export async function getParsedResultsDetails(digest: string, arch: string, signal?: AbortSignal): Promise<string> {
   const bucket = await getParam('R2_IMAGE_SCANS_BUCKET_NAME');
-  const key = await getObjectKey(digest, arch, 'parsed_results_details.json.gz');
-  return fetchAndDecompress(key, bucket);
+  const key = getObjectKey(digest, arch, 'parsed_results_details.json.gz');
+  return fetchAndDecompress(key, bucket, signal);
 }
 
 /** Fetches a generation-specific scan object using the relative key stored in PostgreSQL. */
-export async function getScanResultObject(key: string): Promise<string> {
+export async function getScanResultObject(key: string, signal?: AbortSignal): Promise<string> {
   const bucket = await getParam('R2_IMAGE_SCANS_BUCKET_NAME');
-  return fetchAndDecompress(await qualifyObjectKey(key), bucket);
+  return fetchAndDecompress(qualifyObjectKey(key), bucket, signal);
 }
 
 export async function getSBOM(digest: string, arch: string): Promise<string> {
   const bucket = await getParam('R2_IMAGE_SCANS_BUCKET_NAME');
-  const key = await getObjectKey(digest, arch, 'sbom.json.gz');
+  const key = getObjectKey(digest, arch, 'sbom.json.gz');
   return fetchAndDecompress(key, bucket);
 }

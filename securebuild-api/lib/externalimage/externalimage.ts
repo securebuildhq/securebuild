@@ -201,27 +201,151 @@ type PublishedScanResultRow = {
   details_object_key?: string | null;
 };
 
+function hasPublishedScanResult(row: PublishedScanResultRow): boolean {
+  return Boolean(row.selected_scan_generation_id || row.is_in_object_store);
+}
+
 async function getPublishedScanResult(
   row: PublishedScanResultRow,
   digest: string,
   arch: string,
   format: 'raw' | 'parsed',
+  signal?: AbortSignal,
 ): Promise<string | null> {
+  if (!hasPublishedScanResult(row)) {
+    return null;
+  }
+
   if (row.selected_scan_generation_id) {
     const selectedKey = format === 'raw' ? row.raw_object_key : row.details_object_key;
     if (!selectedKey) {
       throw new Error(`Selected scan generation ${row.selected_scan_generation_id} has no ${format} object key for digest=${digest} arch=${arch}`);
     }
-    return getScanResultObject(selectedKey);
-  }
-
-  if (!row.is_in_object_store) {
-    return null;
+    return getScanResultObject(selectedKey, signal);
   }
 
   return format === 'raw'
-    ? getRawResult(digest, arch)
-    : getParsedResultsDetails(digest, arch);
+    ? getRawResult(digest, arch, signal)
+    : getParsedResultsDetails(digest, arch, signal);
+}
+
+const batchScanReadWorkers = 8;
+const maxActiveBatchScanReads = 12;
+const maxWaitingBatchScanReads = 96;
+const batchScanReadTimeoutMs = 10_000;
+
+export class BatchScanReadQueueFullError extends Error {
+  constructor() {
+    super('Scan read queue is full');
+    this.name = 'BatchScanReadQueueFullError';
+  }
+}
+
+let activeBatchScanReads = 0;
+const waitingBatchScanReads = new Set<() => void>();
+
+async function acquireBatchScanReadSlot(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  if (activeBatchScanReads < maxActiveBatchScanReads) {
+    activeBatchScanReads++;
+    return;
+  }
+  if (waitingBatchScanReads.size >= maxWaitingBatchScanReads) {
+    throw new BatchScanReadQueueFullError();
+  }
+  await new Promise<void>((resolve, reject) => {
+    const grantSlot = () => {
+      signal.removeEventListener('abort', cancelWait);
+      resolve();
+    };
+    const cancelWait = () => {
+      waitingBatchScanReads.delete(grantSlot);
+      reject(signal.reason);
+    };
+    waitingBatchScanReads.add(grantSlot);
+    signal.addEventListener('abort', cancelWait, { once: true });
+  });
+}
+
+function releaseBatchScanReadSlot(): void {
+  const next = waitingBatchScanReads.values().next().value;
+  if (next) {
+    // Transfer the slot directly so another batch cannot take it first.
+    waitingBatchScanReads.delete(next);
+    next();
+  } else {
+    activeBatchScanReads--;
+  }
+}
+
+async function getPublishedScanResultWithDeadline(
+  row: PublishedScanResultRow & { digest: string },
+  arch: string,
+  format: 'raw' | 'parsed',
+  requestSignal?: AbortSignal,
+): Promise<string | null> {
+  const controller = new AbortController();
+  const signal = requestSignal ? AbortSignal.any([requestSignal, controller.signal]) : controller.signal;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(`Timed out reading scan object for digest=${row.digest} arch=${arch}`);
+      controller.abort(error);
+      reject(error);
+    }, batchScanReadTimeoutMs);
+  });
+
+  try {
+    // Bound the slot lifetime even if the underlying read stalls during cancellation.
+    return await Promise.race([
+      getPublishedScanResult(row, row.digest, arch, format, signal),
+      deadline,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getPublishedScanResults(
+  rows: Array<PublishedScanResultRow & { digest: string }>,
+  arch: string,
+  format: 'raw' | 'parsed',
+  requestSignal?: AbortSignal,
+): Promise<Array<string | null>> {
+  const results = new Array<string | null>(rows.length);
+  const stopWaiting = new AbortController();
+  const queueSignal = requestSignal ? AbortSignal.any([requestSignal, stopWaiting.signal]) : stopWaiting.signal;
+  let nextIndex = 0;
+
+  async function readNext(): Promise<void> {
+    while (nextIndex < rows.length) {
+      queueSignal.throwIfAborted();
+      const index = nextIndex++;
+      const row = rows[index];
+      if (!hasPublishedScanResult(row)) {
+        results[index] = null;
+        continue;
+      }
+      let acquired = false;
+      try {
+        await acquireBatchScanReadSlot(queueSignal);
+        acquired = true;
+        queueSignal.throwIfAborted();
+        results[index] = await getPublishedScanResultWithDeadline(row, arch, format, requestSignal);
+      } catch (error) {
+        stopWaiting.abort(error);
+        throw error;
+      } finally {
+        if (acquired) releaseBatchScanReadSlot();
+      }
+    }
+  }
+
+  // Reject on the first error and remove this batch's queued workers. Reads
+  // already in progress release their slots when they settle.
+  await Promise.all(Array.from({ length: Math.min(rows.length, batchScanReadWorkers) }, readNext));
+  requestSignal?.throwIfAborted();
+  return results;
 }
 
 /**
@@ -989,6 +1113,7 @@ export interface BatchSbomResult {
  * @param digests - Array of image digests to query
  * @param arch - Target architecture (x86_64 or aarch64)
  * @param format - Scan result format ('raw' or 'parsed')
+ * @param signal - Cancels queued and active object reads when the caller disconnects
  * @returns Map of digest to BatchScanResult (includes scan data, metadata, and access status)
  */
 export const getBatchExternalImageScans = traceFunction('lib.externalimage.getBatchExternalImageScans', async (
@@ -996,8 +1121,10 @@ export const getBatchExternalImageScans = traceFunction('lib.externalimage.getBa
   digests: string[],
   arch: string,
   format: 'raw' | 'parsed',
+  signal?: AbortSignal,
 ): Promise<Map<string, BatchScanResult>> => {
   try {
+    signal?.throwIfAborted();
     const db = getDB(await getParam("DB_URI"))
 
     if (digests.length === 0) {
@@ -1019,6 +1146,7 @@ export const getBatchExternalImageScans = traceFunction('lib.externalimage.getBa
       WHERE etag.digest = ANY($2)
     `
     const ownershipResult = await db.query(ownershipQuery, [teamId, digests])
+    signal?.throwIfAborted();
     const ownedDigests = new Set(ownershipResult.rows.map((r: { digest: string }) => r.digest))
 
     // Build a map of "digest" -> scan result
@@ -1028,6 +1156,7 @@ export const getBatchExternalImageScans = traceFunction('lib.externalimage.getBa
     const ownedDigestList = [...ownedDigests]
     if (ownedDigestList.length > 0) {
       await adoptStoredSBOMPlatformStatuses(db, ownedDigestList)
+      signal?.throwIfAborted();
 
       const scanQuery = `
         SELECT
@@ -1067,11 +1196,11 @@ export const getBatchExternalImageScans = traceFunction('lib.externalimage.getBa
 
       // Process scan results. A queued/running/failed rescan may still have a
       // result from the previous successful scan in object storage.
-      for (const row of scanResult.rows) {
-        const scanResultBlob = await getPublishedScanResult(row, row.digest, arch, format)
+      const scanResultBlobs = await getPublishedScanResults(scanResult.rows, arch, format, signal)
+      for (const [index, row] of scanResult.rows.entries()) {
         resultMap.set(row.digest, {
           digest: row.digest,
-          scanResult: scanResultBlob,
+          scanResult: scanResultBlobs[index],
           scanCreatedAt: row.scan_created_at,
           scanCompletedAt: row.scan_completed_at,
           digestFirstSeenAt: row.digest_first_seen_at,
@@ -1160,7 +1289,9 @@ export const getBatchExternalImageScans = traceFunction('lib.externalimage.getBa
 
     return resultMap
   } catch (err) {
-    console.error(`getBatchExternalImageScans error:`, err)
+    if (!signal?.aborted && !(err instanceof BatchScanReadQueueFullError)) {
+      console.error(`getBatchExternalImageScans error:`, err)
+    }
     throw err;
   }
 },
