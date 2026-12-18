@@ -201,12 +201,20 @@ type PublishedScanResultRow = {
   details_object_key?: string | null;
 };
 
+function hasPublishedScanResult(row: PublishedScanResultRow): boolean {
+  return Boolean(row.selected_scan_generation_id || row.is_in_object_store);
+}
+
 async function getPublishedScanResult(
   row: PublishedScanResultRow,
   digest: string,
   arch: string,
   format: 'raw' | 'parsed',
 ): Promise<string | null> {
+  if (!hasPublishedScanResult(row)) {
+    return null;
+  }
+
   if (row.selected_scan_generation_id) {
     const selectedKey = format === 'raw' ? row.raw_object_key : row.details_object_key;
     if (!selectedKey) {
@@ -215,13 +223,69 @@ async function getPublishedScanResult(
     return getScanResultObject(selectedKey);
   }
 
-  if (!row.is_in_object_store) {
-    return null;
-  }
-
   return format === 'raw'
     ? getRawResult(digest, arch)
     : getParsedResultsDetails(digest, arch);
+}
+
+const batchScanReadWorkers = 8;
+const maxActiveBatchScanReads = 12;
+
+let activeBatchScanReads = 0;
+const waitingBatchScanReads: Array<() => void> = [];
+
+async function acquireBatchScanReadSlot(): Promise<void> {
+  if (activeBatchScanReads < maxActiveBatchScanReads) {
+    activeBatchScanReads++;
+    return;
+  }
+  await new Promise<void>(resolve => waitingBatchScanReads.push(resolve));
+}
+
+function releaseBatchScanReadSlot(): void {
+  const next = waitingBatchScanReads.shift();
+  if (next) {
+    // Transfer the slot directly so another batch cannot take it first.
+    next();
+  } else {
+    activeBatchScanReads--;
+  }
+}
+
+async function getPublishedScanResults(
+  rows: Array<PublishedScanResultRow & { digest: string }>,
+  arch: string,
+  format: 'raw' | 'parsed',
+): Promise<Array<string | null>> {
+  const results = new Array<string | null>(rows.length);
+  let nextIndex = 0;
+  let failed = false;
+
+  async function readNext(): Promise<void> {
+    while (!failed && nextIndex < rows.length) {
+      const index = nextIndex++;
+      const row = rows[index];
+      if (!hasPublishedScanResult(row)) {
+        results[index] = null;
+        continue;
+      }
+      await acquireBatchScanReadSlot();
+      try {
+        if (failed) return;
+        results[index] = await getPublishedScanResult(row, row.digest, arch, format);
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        releaseBatchScanReadSlot();
+      }
+    }
+  }
+
+  // Reject on the first error. Workers that already started a read release
+  // their slots when it settles and skip the remaining rows of this batch.
+  await Promise.all(Array.from({ length: Math.min(rows.length, batchScanReadWorkers) }, readNext));
+  return results;
 }
 
 /**
@@ -1067,11 +1131,11 @@ export const getBatchExternalImageScans = traceFunction('lib.externalimage.getBa
 
       // Process scan results. A queued/running/failed rescan may still have a
       // result from the previous successful scan in object storage.
-      for (const row of scanResult.rows) {
-        const scanResultBlob = await getPublishedScanResult(row, row.digest, arch, format)
+      const scanResultBlobs = await getPublishedScanResults(scanResult.rows, arch, format)
+      for (const [index, row] of scanResult.rows.entries()) {
         resultMap.set(row.digest, {
           digest: row.digest,
-          scanResult: scanResultBlob,
+          scanResult: scanResultBlobs[index],
           scanCreatedAt: row.scan_created_at,
           scanCompletedAt: row.scan_completed_at,
           digestFirstSeenAt: row.digest_first_seen_at,

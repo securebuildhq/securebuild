@@ -15,7 +15,7 @@ export async function getS3Client(): Promise<S3Client> {
     getParam('R2_ENDPOINT'),
   ]);
 
-  s3Client = new S3Client({
+  s3Client ??= new S3Client({
     region: 'auto',
     endpoint,
     credentials: {
@@ -36,27 +36,28 @@ function stripDigestAlgo(digest: string): string {
   return digest;
 }
 
-let cachedDynamicFolder: string | null = null;
+let cachedDynamicFolder: Promise<string> | undefined;
 
-async function getDynamicFolder(): Promise<string> {
-  if (cachedDynamicFolder !== null) {
-    return cachedDynamicFolder;
-  }
+function getDynamicFolder(): Promise<string> {
+  cachedDynamicFolder ??= loadDynamicFolder().catch(error => {
+    cachedDynamicFolder = undefined;
+    throw error;
+  });
+  return cachedDynamicFolder;
+}
 
+async function loadDynamicFolder(): Promise<string> {
   const useDynamic = await getParam('R2_USE_DYNAMIC_FOLDER');
   if (useDynamic !== 'true') {
-    cachedDynamicFolder = '';
     return '';
   }
 
   // Fetch r2_directory from the dynamic_config table — same source as the Go R2Client
   const db = getDB(await getParam('DB_URI'));
   const result = await db.query('SELECT value FROM dynamic_config WHERE key = $1', ['r2_directory']);
-  const folderValue = result.rows.length > 0 ? result.rows[0].value : '';
-  const folder = folderValue ?? '';
-  cachedDynamicFolder = folder;
-  return folder;
+  return result.rows[0]?.value ?? '';
 }
+
 async function getObjectKey(digest: string, arch: string, filename: string): Promise<string> {
   const folder = await getDynamicFolder();
   const prefix = folder ? `${folder}/` : '';
