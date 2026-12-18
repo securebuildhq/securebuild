@@ -1,4 +1,4 @@
-import { getBatchDigestsForTags, getBatchExternalImageScans, type ImageRefTag, getExternalImageDigestForTag, getExternalImageScan, teamOwnsDigest, BatchScanResult, EnqueueScanForDigest } from "@/lib/externalimage/externalimage"
+import { BatchScanReadQueueFullError, getBatchDigestsForTags, getBatchExternalImageScans, type ImageRefTag, getExternalImageDigestForTag, getExternalImageScan, teamOwnsDigest, BatchScanResult, EnqueueScanForDigest } from "@/lib/externalimage/externalimage"
 import { parseImageRef } from "@/lib/externalimage/registry"
 import { NextRequest, NextResponse } from "next/server"
 import { findServiceAccountWithValue } from "@/lib/team/service-account"
@@ -262,7 +262,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Missing required parameters. Provide digests and/or images' }, { status: 400 })
       }
 
-      const results = await batchListScans(teamId, inputDigests, inputImages, format as 'raw' | 'parsed', dbArch)
+      const results = await batchListScans(teamId, inputDigests, inputImages, format as 'raw' | 'parsed', dbArch, request.signal)
 
       const response = NextResponse.json(results)
       response.headers.set('X-SecureBuild-Architecture', arch)
@@ -270,6 +270,10 @@ export async function POST(request: NextRequest) {
       response.headers.set('X-SecureBuild-Result_Count', results.length.toString())
       return response
     } catch (error) {
+      if (request.signal.aborted) return new NextResponse(null, { status: 499 })
+      if (error instanceof BatchScanReadQueueFullError) {
+        return NextResponse.json({ error: error.message }, { status: 503 })
+      }
       console.error('Error retrieving scan results (POST):', error)
       span?.setAttribute('error.message', error instanceof Error ? error.message : String(error))
       return NextResponse.json(
@@ -280,7 +284,8 @@ export async function POST(request: NextRequest) {
   })
 }
 
-const batchListScans = traceFunction('api.external_image.scan.batchListScans', async (teamId: string, inputDigests: string[], inputImages: string[], format: 'raw' | 'parsed', arch: string = 'x86_64'): Promise<ResultEntry[]> => {
+const batchListScans = traceFunction('api.external_image.scan.batchListScans', async (teamId: string, inputDigests: string[], inputImages: string[], format: 'raw' | 'parsed', arch: string, signal: AbortSignal): Promise<ResultEntry[]> => {
+  signal.throwIfAborted()
   const results: ResultEntry[] = []
 
   if (inputDigests.length === 0 && inputImages.length === 0) {
@@ -326,7 +331,7 @@ const batchListScans = traceFunction('api.external_image.scan.batchListScans', a
 
   // Step 4: Get scan results for all digests (team ownership validated via JOIN)
   const scanResults = allDigests.size > 0
-    ? await getBatchExternalImageScans(teamId, [...allDigests], arch, format)
+    ? await getBatchExternalImageScans(teamId, [...allDigests], arch, format, signal)
     : new Map<string, BatchScanResult>()
 
   // Step 5: Build the results array

@@ -1,7 +1,7 @@
 import { setImmediate as afterMicrotasks, setTimeout as delay } from 'node:timers/promises';
 import { getDB } from '../data/db';
 import { getParsedResultsDetails, getRawResult, getScanResultObject } from './blobstore';
-import { getBatchExternalImageScans } from './externalimage';
+import { BatchScanReadQueueFullError, getBatchExternalImageScans } from './externalimage';
 
 jest.mock('../data/db', () => ({ getDB: jest.fn() }));
 jest.mock('../data/param', () => ({ getParam: jest.fn() }));
@@ -125,6 +125,102 @@ describe('getBatchExternalImageScans', () => {
     } finally {
       held.resolve();
       await busy;
+    }
+  });
+
+  it('rejects a full queue and admits a live batch as soon as a queued request disconnects', async () => {
+    const activeDigests = digests('active-').slice(0, 12);
+    const waitingDigests = digests('waiting-').slice(0, 8);
+    useScanRows([...activeDigests, ...waitingDigests, 'disconnected', 'live'].map(scanRow));
+    const held = Promise.withResolvers<void>();
+    const read = jest.mocked(getScanResultObject);
+    read.mockImplementation(async key => {
+      if (key.startsWith('active-')) await held.promise;
+      return key;
+    });
+
+    const active = Promise.allSettled([
+      getBatchExternalImageScans('team', activeDigests.slice(0, 8), 'x86_64', 'parsed'),
+      getBatchExternalImageScans('team', activeDigests.slice(8), 'x86_64', 'parsed'),
+    ]);
+    const controller = new AbortController();
+    const waiting: Promise<unknown>[] = [];
+    try {
+      await afterMicrotasks();
+      expect(read).toHaveBeenCalledTimes(12);
+
+      const disconnected = getBatchExternalImageScans('team', ['disconnected'], 'x86_64', 'parsed', controller.signal).catch(error => error);
+      const queued = Promise.allSettled(Array.from({ length: 12 }, (_, index) =>
+        getBatchExternalImageScans('team', index === 11 ? waitingDigests.slice(0, 7) : waitingDigests, 'x86_64', 'parsed'),
+      ));
+      waiting.push(disconnected, queued);
+      const stillWaiting = Symbol();
+      await afterMicrotasks();
+      expect(await Promise.race([disconnected, afterMicrotasks(stillWaiting)])).toBe(stillWaiting);
+
+      const rejected = getBatchExternalImageScans('team', ['live'], 'x86_64', 'parsed').catch(error => error);
+      waiting.push(rejected);
+      expect(await Promise.race([rejected, afterMicrotasks(stillWaiting)])).toBeInstanceOf(BatchScanReadQueueFullError);
+
+      controller.abort(new Error('client disconnected'));
+      expect(await Promise.race([disconnected, afterMicrotasks(stillWaiting)])).toBe(controller.signal.reason);
+      const live = getBatchExternalImageScans('team', ['live'], 'x86_64', 'parsed');
+      waiting.push(live.catch(() => undefined));
+      expect(await Promise.race([live, afterMicrotasks(stillWaiting)])).toBe(stillWaiting);
+
+      held.resolve();
+      expect((await live).get('live')?.scanResult).toBe('live/details');
+      expect(read).not.toHaveBeenCalledWith('disconnected/details', expect.anything());
+    } finally {
+      controller.abort();
+      held.resolve();
+      await Promise.all([active, ...waiting]);
+    }
+  });
+
+  it('aborts an active read on disconnect and transfers its slot after it unwinds', async () => {
+    const activeDigests = digests('active-').slice(0, 11);
+    useScanRows([...activeDigests, 'disconnected', 'live'].map(scanRow));
+    const held = Promise.withResolvers<void>();
+    const canceled = Promise.withResolvers<void>();
+    const cleanup = Promise.withResolvers<void>();
+    const read = jest.mocked(getScanResultObject);
+    read.mockImplementation(async (key, signal) => {
+      if (key === 'disconnected/details' && signal) {
+        const aborted = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        await Promise.race([aborted, cleanup.promise]);
+        canceled.resolve();
+        await cleanup.promise;
+        signal.throwIfAborted();
+      }
+      if (key.startsWith('active-')) await held.promise;
+      return key;
+    });
+
+    const controller = new AbortController();
+    const active = Promise.allSettled([
+      getBatchExternalImageScans('team', activeDigests.slice(0, 8), 'x86_64', 'parsed'),
+      getBatchExternalImageScans('team', activeDigests.slice(8), 'x86_64', 'parsed'),
+    ]);
+    const disconnected = getBatchExternalImageScans('team', ['disconnected'], 'x86_64', 'parsed', controller.signal).catch(error => error);
+    const live = getBatchExternalImageScans('team', ['live'], 'x86_64', 'parsed');
+    const liveSettled = live.catch(() => undefined);
+    const stillWaiting = Symbol();
+    try {
+      await afterMicrotasks();
+      expect(read).toHaveBeenCalledTimes(12);
+      controller.abort(new Error('client disconnected'));
+      expect(await Promise.race([canceled.promise, afterMicrotasks(stillWaiting)])).toBeUndefined();
+      expect(await Promise.race([live, afterMicrotasks(stillWaiting)])).toBe(stillWaiting);
+
+      cleanup.resolve();
+      expect(await disconnected).toBe(controller.signal.reason);
+      expect((await live).get('live')?.scanResult).toBe('live/details');
+    } finally {
+      controller.abort();
+      cleanup.resolve();
+      held.resolve();
+      await Promise.all([active, disconnected, liveSettled]);
     }
   });
 

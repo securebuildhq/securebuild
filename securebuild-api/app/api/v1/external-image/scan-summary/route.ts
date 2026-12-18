@@ -1,4 +1,4 @@
-import { getBatchDigestsForTags, getBatchExternalImageScans, getBatchExternalImageScanSummaries, type ImageRefTag, type BatchScanResult, type BatchScanSummaryResult } from "@/lib/externalimage/externalimage"
+import { BatchScanReadQueueFullError, getBatchDigestsForTags, getBatchExternalImageScans, getBatchExternalImageScanSummaries, type ImageRefTag, type BatchScanResult, type BatchScanSummaryResult } from "@/lib/externalimage/externalimage"
 import { parseImageRef } from "@/lib/externalimage/registry"
 import { NextRequest, NextResponse } from "next/server"
 import { findServiceAccountWithValue } from "@/lib/team/service-account"
@@ -119,13 +119,17 @@ export async function POST(request: NextRequest) {
       }
 
       // Use batch queries to minimize database calls
-      const results = await batchListScanSummaries(teamId, inputDigests, inputImages, dbArch)
+      const results = await batchListScanSummaries(teamId, inputDigests, inputImages, dbArch, request.signal)
 
       const response = NextResponse.json(results)
       response.headers.set('X-SecureBuild-Architecture', arch)
       response.headers.set('X-SecureBuild-Result_Count', results.length.toString())
       return response
     } catch (error) {
+      if (request.signal.aborted) return new NextResponse(null, { status: 499 })
+      if (error instanceof BatchScanReadQueueFullError) {
+        return NextResponse.json({ error: error.message }, { status: 503 })
+      }
       console.error('Error retrieving scan summaries:', error)
       span?.setAttribute('error.message', error instanceof Error ? error.message : String(error))
       return NextResponse.json(
@@ -136,7 +140,8 @@ export async function POST(request: NextRequest) {
   })
 }
 
-const batchListScanSummaries = traceFunction('api.external_image.scan_summary.batchListScanSummaries', async (teamId: string, inputDigests: string[], inputImages: string[], arch: string = 'x86_64'): Promise<SummaryEntry[]> => {
+const batchListScanSummaries = traceFunction('api.external_image.scan_summary.batchListScanSummaries', async (teamId: string, inputDigests: string[], inputImages: string[], arch: string, signal: AbortSignal): Promise<SummaryEntry[]> => {
+  signal.throwIfAborted()
   const results: SummaryEntry[] = []
 
   if (inputDigests.length === 0 && inputImages.length === 0) {
@@ -188,11 +193,12 @@ const batchListScanSummaries = traceFunction('api.external_image.scan_summary.ba
   // Older successful rows may not have compact counts in parsed_results. Keep
   // the existing API behavior for those rows by falling back to the detailed
   // object-store result, while avoiding blob reads for the normal path.
+  signal.throwIfAborted()
   const fallbackDigests = [...scanResults.values()]
     .filter(result => result.hasAccess && !result.parsedResults && result.isInObjectStore)
     .map(result => result.digest)
   const fallbackResults = fallbackDigests.length > 0
-    ? await getBatchExternalImageScans(teamId, fallbackDigests, arch, 'parsed')
+    ? await getBatchExternalImageScans(teamId, fallbackDigests, arch, 'parsed', signal)
     : new Map<string, BatchScanResult>()
 
   // Step 5: Build the results array
