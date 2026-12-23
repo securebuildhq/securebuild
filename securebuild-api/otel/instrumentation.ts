@@ -6,6 +6,7 @@ import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
 import { RuntimeNodeInstrumentation } from '@opentelemetry/instrumentation-runtime-node';
 import type { IncomingMessage } from 'http';
+import { registerSBOMPoolMetrics } from '../lib/sbom/pool';
 
 // Bound telemetry memory when the collector is slow or unavailable.
 process.env.OTEL_BSP_MAX_QUEUE_SIZE ||= '2048';
@@ -45,6 +46,7 @@ const sdk = new NodeSDK({
 
 try {
   sdk.start();
+  registerSBOMPoolMetrics();
   console.log(`[otel] telemetry initialized for ${serviceName}`);
 
   let shuttingDown = false;

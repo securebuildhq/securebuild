@@ -258,7 +258,7 @@ export async function getExternalImageCredentials(teamId: string, registry: stri
   }
 }
 
-export const getExternalImageSBOM = traceFunction('lib.externalimage.getExternalImageSBOM', async (digest: string, arch?: ExternalImageArchitecture): Promise<{ sbom: string, source: string } | null> => {
+export const getExternalImageSBOMRef = traceFunction('lib.externalimage.getExternalImageSBOMRef', async (digest: string, arch?: ExternalImageArchitecture): Promise<SBOMRef | null> => {
   try {
     const db = getDB(await getParam("DB_URI"))
 
@@ -270,7 +270,7 @@ export const getExternalImageSBOM = traceFunction('lib.externalimage.getExternal
     const architectureFilter = arch ? 'and esbom.arch = $2' : ''
     const architectureOrder = arch ? '' : "order by case when esbom.arch = 'x86_64' then 0 else 1 end, esbom.arch"
     const query = `
-      select esbom.arch, esbom.source, esbom.is_in_object_store,
+      select esbom.arch, esbom.source, esbom.created_at::text as created_at, esbom.is_in_object_store,
              status.status as sbom_status
       from external_image_sbom esbom
       left join external_image_sbom_platform_status status on status.digest = esbom.digest and status.arch = esbom.arch
@@ -288,21 +288,12 @@ export const getExternalImageSBOM = traceFunction('lib.externalimage.getExternal
     }
 
     const row = result.rows[0]
-    let sbom = ''
-    if (row.sbom_status === 'succeeded' && row.is_in_object_store) {
-      try {
-        sbom = await getSBOM(digest, row.arch)
-      } catch (err) {
-        throw new Error(`getExternalImageSBOM: failed to fetch sbom blob for digest=${digest} arch=${row.arch}: ${err}`)
-      }
+    if (row.sbom_status !== 'succeeded' || !row.is_in_object_store) {
+      return null
     }
-
-    return {
-      sbom,
-      source: row.source,
-    }
+    return { digest, arch: row.arch, source: row.source, createdAt: row.created_at }
   } catch (err) {
-    console.error(`getExternalImageSBOM error:`, err)
+    console.error(`getExternalImageSBOMRef error:`, err)
     throw err;
   }
 },
@@ -498,7 +489,7 @@ export const getExternalImageSbom = traceFunction('lib.externalimage.getExternal
     }
 
     try {
-      return await getSBOM(digest, row.arch)
+      return new TextDecoder().decode(await getSBOM(digest, row.arch))
     } catch (err) {
       throw new Error(`getExternalImageSbom: failed to fetch sbom blob for digest=${digest} arch=${row.arch}: ${err}`)
     }
@@ -882,14 +873,11 @@ export interface BatchScanSummaryResult {
   sbomStatusUpdatedAt: string | null;
 }
 
-export interface BatchSbomResult {
+export interface SBOMRef {
   digest: string;
-  arch: ExternalImageArchitecture | null;
-  sbom: string | null;
+  arch: ExternalImageArchitecture;
   source: string | null;
-  sbomCreatedAt: string | null;
-  imageSizeBytes: number;
-  hasAccess: boolean;
+  createdAt: string | null;
 }
 
 /**
@@ -1173,23 +1161,13 @@ export const getBatchExternalImageScanSummaries = traceFunction('lib.externalima
   })
 })
 
-const sbomReadConcurrency = 8
-
-/**
- * Batch query to get SBOM data for multiple image digests.
- * Only returns results for digests owned by the given team (via
- * external_image_team join on external_image_tag).
- *
- * @param teamId - Team ID for access validation
- * @param digests - Array of image digests to query
- * @param arch - Target architecture (x86_64 or aarch64)
- * @returns Map of digest to BatchSbomResult (includes SBOM data, metadata, and access status)
- */
-export const getBatchExternalSboms = traceFunction('lib.externalimage.getBatchExternalSboms', async (
+// Resolve access and availability for every caller before sharing any blob
+// reads. Only authorized, published reports may enter the summary job.
+export const getBatchExternalSBOMRefs = traceFunction('lib.externalimage.getBatchExternalSBOMRefs', async (
   teamId: string,
   digests: string[],
   arch: ExternalImageArchitecture
-): Promise<Map<string, BatchSbomResult>> => {
+): Promise<Map<string, SBOMRef>> => {
   try {
     const db = getDB(await getParam("DB_URI"))
 
@@ -1212,8 +1190,7 @@ export const getBatchExternalSboms = traceFunction('lib.externalimage.getBatchEx
         esbom.source,
         esbom.is_in_object_store,
         esbom_status.status as sbom_status,
-        esbom.created_at as sbom_created_at,
-        esbom.image_size_bytes
+        esbom.created_at::text as created_at
       FROM external_image_sbom esbom
         LEFT JOIN external_image_sbom_platform_status esbom_status
           ON esbom_status.digest = esbom.digest AND esbom_status.arch = esbom.arch
@@ -1234,54 +1211,15 @@ export const getBatchExternalSboms = traceFunction('lib.externalimage.getBatchEx
 
     const result = await db.query(query, [teamId, arch, digests])
 
-    // Build a map of "digest" -> SBOM result, fetching blob content from object store
-    const resultMap = new Map<string, BatchSbomResult>()
-
-    for (let start = 0; start < result.rows.length; start += sbomReadConcurrency) {
-      const batch = result.rows.slice(start, start + sbomReadConcurrency)
-      const entries = await Promise.all(batch.map(async (row): Promise<BatchSbomResult> => {
-        let sbomContent: string | null = null
-        if (row.sbom_status === 'succeeded' && row.is_in_object_store) {
-          try {
-            sbomContent = await getSBOM(row.digest, row.arch)
-          } catch (err) {
-            throw new Error(`getBatchExternalSboms: failed to fetch sbom blob for digest=${row.digest} arch=${row.arch}: ${err}`)
-          }
-        }
-        return {
-          digest: row.digest,
-          arch: row.arch,
-          sbom: sbomContent,
-          source: row.source,
-          sbomCreatedAt: row.sbom_created_at,
-          imageSizeBytes: parseInt(row.image_size_bytes || '0'),
-          hasAccess: true,
-        }
-      }))
-      for (const entry of entries) {
-        resultMap.set(entry.digest, entry)
+    const refs = new Map<string, SBOMRef>()
+    for (const row of result.rows) {
+      if (row.sbom_status === 'succeeded' && row.is_in_object_store) {
+        refs.set(row.digest, { digest: row.digest, arch: row.arch, source: row.source, createdAt: row.created_at })
       }
     }
-
-    // For image digests not found in the result (no access or doesn't exist),
-    // add them with hasAccess: false
-    for (const digest of digests) {
-      if (!resultMap.has(digest)) {
-        resultMap.set(digest, {
-          digest: digest,
-          arch: null,
-          sbom: null,
-          source: null,
-          sbomCreatedAt: null,
-          imageSizeBytes: 0,
-          hasAccess: false,
-        })
-      }
-    }
-
-    return resultMap
+    return refs
   } catch (err) {
-    console.error(`getBatchExternalSboms error:`, err)
+    console.error(`getBatchExternalSBOMRefs error:`, err)
     throw err;
   }
 },

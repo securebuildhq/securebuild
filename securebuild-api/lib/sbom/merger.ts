@@ -1,4 +1,4 @@
-import { summarizeSBOM, type SBOMSummary } from "./summary";
+import { summarizeSBOM, type SBOMSummary } from "./summary.ts";
 
 /**
  * SBOM Merger - Merges multiple SPDX SBOM documents into a single combined document

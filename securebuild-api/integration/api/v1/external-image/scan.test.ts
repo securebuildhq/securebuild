@@ -480,6 +480,16 @@ describe('Read endpoints /scan, /scan-summary, /sbom', () => {
       expect(res.headers.get('X-SecureBuild-Image_Count')).toBe('1');
       expect(res.headers.get('X-SecureBuild-Image_Digest')).toBe(digest());
       expect(res.data.packages.length).toBeGreaterThan(0);
+
+      params.set('summary', 'true');
+      const summary = await env.client.get(`/api/v1/external-image/sbom?${params}`);
+      expect(summary.status).toBe(200);
+      expect(summary.data).toMatchObject({
+        components: res.data.packages.length,
+        dependencies: res.data.relationships.length,
+        tool: 'SecureBuild SBOM Merger',
+      });
+      expect(summary.data).not.toHaveProperty('packages');
     });
   });
 

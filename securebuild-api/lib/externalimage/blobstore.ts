@@ -72,27 +72,33 @@ async function qualifyObjectKey(key: string): Promise<string> {
 }
 
 async function fetchAndDecompress(key: string, bucket: string): Promise<string> {
+  return new TextDecoder().decode(await fetchAndDecompressBytes(key, bucket));
+}
+
+// Each decompression owns its buffer so it can be transferred to a worker.
+async function fetchAndDecompressBytes(key: string, bucket: string, signal?: AbortSignal): Promise<ArrayBuffer> {
   const client = await getS3Client();
+  signal?.throwIfAborted();
   const response = await client.send(new GetObjectCommand({
     Bucket: bucket,
     Key: key,
-  }));
+  }), { abortSignal: signal });
 
   if (!response.Body) {
     throw new Error(`object ${key} has no body`);
   }
 
-  const compressed = await response.Body.transformToByteArray();
-  const decompressed = await decompressGzip(compressed);
-  return new TextDecoder().decode(decompressed);
-}
+  if (signal) {
+    // The SDK abort signal covers the request. Keep cancellation connected
+    // through the body download and decompression after headers arrive.
+    const stream = response.Body.transformToWebStream();
+    return new Response(stream.pipeThrough(new DecompressionStream('gzip'), { signal })).arrayBuffer();
+  }
 
-// Minimal gzip decompression using Web APIs (CompressionStream)
-async function decompressGzip(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data.buffer as ArrayBuffer]).stream();
+  const compressed = await response.Body.transformToByteArray();
+  const stream = new Blob([compressed as Uint8Array<ArrayBuffer>]).stream();
   const decompressed = stream.pipeThrough(new DecompressionStream('gzip'));
-  const buffer = await new Response(decompressed).arrayBuffer();
-  return new Uint8Array(buffer);
+  return new Response(decompressed).arrayBuffer();
 }
 
 export async function getRawResult(digest: string, arch: string): Promise<string> {
@@ -113,8 +119,8 @@ export async function getScanResultObject(key: string): Promise<string> {
   return fetchAndDecompress(await qualifyObjectKey(key), bucket);
 }
 
-export async function getSBOM(digest: string, arch: string): Promise<string> {
+export async function getSBOM(digest: string, arch: string, signal?: AbortSignal): Promise<ArrayBuffer> {
   const bucket = await getParam('R2_IMAGE_SCANS_BUCKET_NAME');
   const key = await getObjectKey(digest, arch, 'sbom.json.gz');
-  return fetchAndDecompress(key, bucket);
+  return fetchAndDecompressBytes(key, bucket, signal);
 }

@@ -1,9 +1,12 @@
 import { getDB } from '../data/db';
 import { getParam } from '../data/param';
 import { getSBOM } from './blobstore';
-import { getBatchExternalSboms } from './externalimage';
+import { getSBOMReport } from '../sbom/report';
+import { runSBOMTask } from '../sbom/pool';
+import { getBatchExternalSBOMRefs } from './externalimage';
 import { adoptStoredSBOMPlatformStatuses } from './sbom-status';
 
+jest.mock('../sbom/pool', () => ({ runSBOMTask: jest.fn() }));
 jest.mock('../data/db');
 jest.mock('../data/param');
 jest.mock('./blobstore');
@@ -33,18 +36,25 @@ it('bounds concurrent reads of authorized stored SBOMs', async () => {
     peakInFlight = Math.max(peakInFlight, inFlight);
     await Promise.resolve();
     inFlight--;
-    return JSON.stringify({ digest });
+    return new TextEncoder().encode(JSON.stringify({ digest })).buffer;
   });
 
   const digests = [...storedDigests, pending, inaccessible];
-  const result = await getBatchExternalSboms('team-1', digests, 'x86_64');
+  const result = await getBatchExternalSBOMRefs('team-1', digests, 'x86_64');
 
   expect(query).toHaveBeenCalledWith(expect.stringMatching(/AND EXISTS\s*\(/), ['team-1', 'x86_64', digests]);
+  expect(getSBOM).not.toHaveBeenCalled();
+  expect([...result.keys()]).toEqual(storedDigests);
+  const signal = new AbortController().signal;
+  const documents: ArrayBuffer[] = [];
+  jest.mocked(runSBOMTask).mockImplementation(async task => {
+    documents.push(...(typeof task.documents === 'function' ? await task.documents() : task.documents));
+    return new ArrayBuffer(1);
+  });
+  await getSBOMReport([...result.values()], 'merge', signal);
   expect(peakInFlight).toBe(8);
-  expect(jest.mocked(getSBOM).mock.calls).toEqual(storedDigests.map(digest => [digest, 'x86_64']));
-  for (const digest of storedDigests) {
-    expect(result.get(digest)).toEqual(expect.objectContaining({ sbom: JSON.stringify({ digest }), hasAccess: true }));
-  }
-  expect(result.get(pending)).toEqual(expect.objectContaining({ sbom: null, hasAccess: true }));
-  expect(result.get(inaccessible)).toEqual(expect.objectContaining({ sbom: null, hasAccess: false }));
+  expect(jest.mocked(getSBOM).mock.calls).toEqual(storedDigests.map(digest => [digest, 'x86_64', expect.any(AbortSignal)]));
+  expect(documents.map(document => JSON.parse(new TextDecoder().decode(document)).digest)).toEqual(storedDigests);
+  expect(result.has(pending)).toBe(false);
+  expect(result.has(inaccessible)).toBe(false);
 });

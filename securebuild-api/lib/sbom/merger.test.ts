@@ -1,4 +1,4 @@
-import { mergeSBOMs, SPDXDocument, SPDXPackage, SPDXRelationship } from './merger';
+import { mergeSBOMs, summarizeMergedSBOMs, SPDXDocument, SPDXPackage, SPDXRelationship } from './merger';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -36,6 +36,24 @@ describe('SBOM Merger', () => {
     licenseConcluded: 'NOASSERTION',
     licenseDeclared: 'NOASSERTION',
     copyrightText: 'NOASSERTION',
+  });
+
+  it('summarizes a merge without serializing the full document', () => {
+    const input = JSON.stringify(createBasicSPDXDocument('test', [createBasicPackage('shared')]));
+    const serialize = jest.spyOn(JSON, 'stringify');
+    const serializedReport = () => serialize.mock.calls.some(([value]) => (
+      typeof value === 'object' && value !== null && 'packages' in value && 'relationships' in value
+    ));
+    try {
+      mergeSBOMs([input, input]);
+      expect(serializedReport()).toBe(true);
+      serialize.mockClear();
+      const summary = summarizeMergedSBOMs([input, input]);
+      expect(serializedReport()).toBe(false);
+      expect(summary.components).toBe(1);
+    } finally {
+      serialize.mockRestore();
+    }
   });
 
   describe('mergeSBOMs', () => {
