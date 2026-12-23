@@ -33,6 +33,16 @@ export async function decryptPassword(encryptedPassword: string): Promise<string
   const combined = Buffer.from(encryptedPassword, 'base64');
   const iv = combined.slice(0, 12);
   const encrypted = combined.slice(12);
+  try {
+    return await decryptWithSecret(secret, iv, encrypted);
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== 'OperationError') throw error;
+    // Match the worker's fallback for credentials written before the API decoded the setting.
+    return decryptWithSecret(secretEncoded, iv, encrypted);
+  }
+}
+
+async function decryptWithSecret(secret: string, iv: Buffer<ArrayBuffer>, encrypted: Buffer<ArrayBuffer>) {
   const keyBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
   const key = await crypto.subtle.importKey(
     'raw',

@@ -1,10 +1,12 @@
 import * as path from 'path';
 import {
   SEED_TEAM_ID,
+  TEST_ENCRYPTION_SECRET,
   setupTestEnvironment,
   TestEnvironment,
 } from '../../../fixtures/environment';
 import { HttpClient } from '../../../fixtures/http-client';
+import { decryptPassword, encryptPassword } from '@/lib/externalimage/credential-crypto';
 
 /**
  * Integration tests for POST/GET /api/v1/external-image (the "create" path).
@@ -25,6 +27,56 @@ describe('POST/GET /api/v1/external-image', () => {
 
   afterAll(async () => {
     await env.teardown();
+  });
+
+  it('rotates only matching registry credentials and accepts the same rotation twice', async () => {
+    const originalSecret = process.env.EXTERNAL_REGISTRY_ENCRYPTION_SECRET;
+    process.env.EXTERNAL_REGISTRY_ENCRYPTION_SECRET = TEST_ENCRYPTION_SECRET;
+    try {
+      const registry = 'rotation.example.com';
+      const previous = { username: 'reader', password: 'old' };
+      const credentials = { username: 'new-reader', password: 'new' };
+      const portCredentials = { username: 'port-reader', password: 'port-only' };
+      const portRegistry = registry + ':5000';
+      const seeds = [
+        [SEED_TEAM_ID, registry, 'one', 'reader', 'old'],
+        [SEED_TEAM_ID, registry, 'two', 'reader', 'old'],
+        [SEED_TEAM_ID, portRegistry, 'one', 'reader', 'old'],
+        [SEED_TEAM_ID, registry + ':5001', 'one', 'reader', 'old'],
+        [SEED_TEAM_ID, registry + '.other:5000', 'similar-host', 'reader', 'old'],
+        [SEED_TEAM_ID, registry, 'three', 'reader', 'different'],
+        ['other-team', registry, 'four', 'reader', 'old'],
+        [SEED_TEAM_ID, 'other.example.com', 'five', 'reader', 'old'],
+      ];
+      for (const [team, host, repo, user, pass] of seeds) {
+        await env.dbPool.query(
+          'INSERT INTO external_image_credential (team_id, registry, image_name, username, password, created_at) VALUES ($1,$2,$3,$4,$5,NOW())',
+          [team, host, repo, user, await encryptPassword(pass)]);
+      }
+      const url = env.baseUrl + '/api/v1/external-image/credentials';
+      const patch = (token: string, next = credentials, host = registry, old = previous) => fetch(url, {
+        method: 'PATCH',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ registry: host, previous: old, credentials: next }),
+      });
+      expect((await patch('invalid')).status).toBe(401);
+      expect((await patch(env.token, { username: 'reader', password: '' })).status).toBe(400);
+      expect((await patch(env.token)).status).toBe(204);
+      expect((await patch(env.token)).status).toBe(204);
+      expect((await patch(env.token, portCredentials, portRegistry, credentials)).status).toBe(204);
+      for (const [team, host, repo, user, pass] of seeds) {
+        const { rows } = await env.dbPool.query(
+          'SELECT username, password FROM external_image_credential WHERE team_id=$1 AND registry=$2 AND image_name=$3',
+          [team, host, repo]);
+        let expected = { username: user, password: pass };
+        if (repo === 'one' || repo === 'two') expected = credentials;
+        if (host === portRegistry) expected = portCredentials;
+        expect({ username: rows[0].username, password: await decryptPassword(rows[0].password) }).toEqual(expected);
+      }
+    } finally {
+      if (originalSecret === undefined) delete process.env.EXTERNAL_REGISTRY_ENCRYPTION_SECRET;
+      else process.env.EXTERNAL_REGISTRY_ENCRYPTION_SECRET = originalSecret;
+    }
   });
 
   describe('Phase 1 — Create', () => {
