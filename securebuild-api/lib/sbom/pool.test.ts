@@ -1,5 +1,11 @@
 import { runSBOMTask, SBOMPoolBusyError } from './pool';
 
+// These saturation tests exercise the defaults even when the developer has
+// configured their own pool limits in the shell.
+jest.mock('../data/param', () => ({
+  getSBOMPoolOptions: () => jest.requireActual('../data/param').getSBOMPoolOptions({}),
+}));
+
 function document(name: string) {
   return new TextEncoder().encode(JSON.stringify({
     spdxVersion: 'SPDX-2.3',

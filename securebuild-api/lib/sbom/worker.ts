@@ -1,4 +1,5 @@
-import { move } from 'piscina';
+import { performance } from 'node:perf_hooks';
+import { move, transferableSymbol, valueSymbol } from 'piscina';
 import { mergeSBOMs, summarizeMergedSBOMs, UnsupportedSBOMFormatError } from './merger.ts';
 
 export interface SBOMTask {
@@ -6,7 +7,12 @@ export interface SBOMTask {
   mode: 'single' | 'merge' | 'summary';
 }
 
+export type SBOMResult =
+  | { body: ArrayBuffer; startedAt: number; runMs: number }
+  | { unsupportedFormat: string };
+
 export default function processSBOM({ documents, mode }: SBOMTask) {
+  const startedAt = performance.now();
   const decoder = new TextDecoder();
   const inputs = documents.map(buffer => decoder.decode(buffer));
 
@@ -25,7 +31,11 @@ export default function processSBOM({ documents, mode }: SBOMTask) {
         json = JSON.stringify(summarizeMergedSBOMs(inputs));
         break;
     }
-    return move(new TextEncoder().encode(json).buffer);
+    const body = new TextEncoder().encode(json).buffer;
+    return move({
+      [valueSymbol]: { body, startedAt, runMs: performance.now() - startedAt } satisfies SBOMResult,
+      [transferableSymbol]: [body],
+    });
   } catch (error) {
     // Custom error prototypes do not survive transfer between threads.
     if (error instanceof UnsupportedSBOMFormatError) {
