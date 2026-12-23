@@ -64,6 +64,36 @@ it('reports custom capacity, saturation, job outcomes and timings through OpenTe
       attributes: { mode: 'single', outcome: 'rejected' }, value: 0,
     }));
 
+    const read = Promise.withResolvers<ArrayBuffer[]>();
+    const downloading = runSBOMTask({ mode: 'merge', documents: () => read.promise }, new AbortController().signal);
+    const loading = await snapshot();
+    expect(loading('reserved')[0].value).toBe(1);
+    expect(loading('active_threads')[0].value).toBe(0);
+    expect(loading('queue_size')[0].value).toBe(0);
+    const failed = runSBOMTask({
+      mode: 'merge', documents: async () => { throw new Error('read failed'); },
+    }, new AbortController().signal);
+    const overflow = jest.fn();
+    await expect(runSBOMTask({ mode: 'merge', documents: overflow }, new AbortController().signal))
+      .rejects.toThrow(SBOMPoolBusyError);
+    expect(overflow).not.toHaveBeenCalled();
+    await expect(failed).rejects.toThrow('read failed');
+    read.resolve([]);
+    await expect(downloading).resolves.toBeNull();
+
+    const controllerDuringRead = new AbortController();
+    const canceled = runSBOMTask({ mode: 'merge', documents: async () => [] }, controllerDuringRead.signal);
+    controllerDuringRead.abort();
+    await expect(canceled).rejects.toMatchObject({ name: 'AbortError' });
+    const afterReads = await snapshot();
+    expect(afterReads('reserved')[0].value).toBe(0);
+    expect(afterReads('read_seconds')).toMatchObject([{ attributes: { mode: 'merge' }, value: { count: 3 } }]);
+    for (const outcome of ['rejected', 'empty', 'failed', 'canceled']) {
+      expect(afterReads('jobs')).toContainEqual(expect.objectContaining({
+        attributes: { mode: 'merge', outcome }, value: 1,
+      }));
+    }
+
     const run = (json = '{}', signal = new AbortController().signal) =>
       runSBOMTask({ mode: 'single', documents: [new TextEncoder().encode(json).buffer] }, signal);
 
@@ -71,6 +101,7 @@ it('reports custom capacity, saturation, job outcomes and timings through OpenTe
     const pending = [run(), run()];
     const busy = snapshot();
     await expect(run()).rejects.toThrow(SBOMPoolBusyError);
+    expect((await busy)('reserved')[0].value).toBe(2);
     expect((await busy)('active_threads')[0].value).toBe(1);
     expect((await busy)('queue_size')[0].value).toBe(1);
     await Promise.all(pending);
@@ -87,6 +118,7 @@ it('reports custom capacity, saturation, job outcomes and timings through OpenTe
     await expect(queued).resolves.toBeDefined();
 
     const drained = await snapshot();
+    expect(drained('reserved')[0].value).toBe(0);
     expect(drained('active_threads')[0].value).toBe(0);
     expect(drained('queue_size')[0].value).toBe(0);
     for (const [outcome, value] of Object.entries({ completed: 3, rejected: 1, failed: 1, canceled: 2 })) {

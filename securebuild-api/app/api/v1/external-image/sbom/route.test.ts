@@ -1,13 +1,19 @@
 import { NextRequest } from 'next/server';
-import { getBatchExternalSboms, getExternalImageSBOM, teamOwnsDigest, type BatchSbomResult } from '@/lib/externalimage/externalimage';
+import { getBatchExternalSBOMRefs, getExternalImageSBOMRef, teamOwnsDigest, type SBOMRef } from '@/lib/externalimage/externalimage';
 import { findServiceAccountWithValue } from '@/lib/team/service-account';
 import type * as merger from '@/lib/sbom/merger';
 import * as pool from '@/lib/sbom/pool';
+import { getSBOM } from '@/lib/externalimage/blobstore';
 import { GET } from './route';
 
+jest.mock('@/lib/data/param', () => ({
+  getSBOMPoolOptions: () => jest.requireActual('@/lib/data/param').getSBOMPoolOptions({}),
+}));
+jest.mock('@/lib/externalimage/blobstore', () => ({ getSBOM: jest.fn() }));
+
 jest.mock('@/lib/externalimage/externalimage', () => ({
-  getBatchExternalSboms: jest.fn(),
-  getExternalImageSBOM: jest.fn(),
+  getBatchExternalSBOMRefs: jest.fn(),
+  getExternalImageSBOMRef: jest.fn(),
   teamOwnsDigest: jest.fn(),
 }));
 jest.mock('@/lib/externalimage/registry', () => ({ parseImageRef: jest.fn() }));
@@ -45,11 +51,24 @@ function bytes(body: string): ArrayBuffer {
   return new TextEncoder().encode(body).buffer;
 }
 
-function result(digest: string, body: string | null): BatchSbomResult {
-  return {
-    digest, arch: 'x86_64', sbom: body === null ? null : bytes(body), source: 'syft',
-    sbomCreatedAt: null, imageSizeBytes: 0, hasAccess: true,
-  };
+function ref(digest: string, arch: SBOMRef['arch'] = 'x86_64'): SBOMRef {
+  return { digest, arch, source: 'syft', createdAt: null };
+}
+
+function mockBatch(first: string, second?: string, arch: SBOMRef['arch'] = 'x86_64') {
+  const reports = new Map([['sha256:first', first]]);
+  if (second !== undefined) reports.set('sha256:second', second);
+  jest.mocked(getBatchExternalSBOMRefs).mockResolvedValue(
+    new Map([...reports.keys()].map(digest => [digest, ref(digest, arch)])),
+  );
+  // Each fetch returns a fresh buffer for transfer to the worker.
+  jest.mocked(getSBOM).mockImplementation(async digest => bytes(reports.get(digest)!));
+}
+
+function mockSingle(body: string, arch: SBOMRef['arch'] = 'x86_64') {
+  jest.mocked(teamOwnsDigest).mockResolvedValue(true);
+  jest.mocked(getExternalImageSBOMRef).mockResolvedValue(ref('sha256:first', arch));
+  jest.mocked(getSBOM).mockImplementation(async () => bytes(body));
 }
 
 function request(arch?: string, summaryOnly = false): NextRequest {
@@ -85,10 +104,7 @@ describe('batch SBOM response', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it('returns the serialized merged document verbatim with JSON and image headers', async () => {
-    jest.mocked(getBatchExternalSboms).mockResolvedValue(new Map([
-      ['sha256:first', result('sha256:first', sbom('first'))],
-      ['sha256:second', result('sha256:second', sbom('second'))],
-    ]));
+    mockBatch(sbom('first'), sbom('second'));
     const run = jest.spyOn(pool, 'runSBOMTask');
 
     const response = await GET(request());
@@ -106,7 +122,7 @@ describe('batch SBOM response', () => {
     expect(response.headers.get('X-SecureBuild-Image_Count')).toBe('2');
     expect(response.headers.get('X-SecureBuild-Image_Digest')).toBe('sha256:first,sha256:second');
     expect(response.headers.get('X-SecureBuild-SBOM_Source')).toBe('syft,syft');
-    expect(getBatchExternalSboms).toHaveBeenCalledWith(
+    expect(getBatchExternalSBOMRefs).toHaveBeenCalledWith(
       'test-team',
       ['sha256:first', 'sha256:second'],
       'x86_64',
@@ -115,11 +131,7 @@ describe('batch SBOM response', () => {
 
   it('summarizes the deduplicated merge without serializing the report on the API thread', async () => {
     const shared = sbom('shared');
-    // Each fetch returns fresh buffers that the worker takes ownership of.
-    jest.mocked(getBatchExternalSboms).mockImplementation(async () => new Map([
-      ['sha256:first', result('sha256:first', shared)],
-      ['sha256:second', result('sha256:second', shared)],
-    ]));
+    mockBatch(shared, shared, 'aarch64');
     const serialize = jest.spyOn(JSON, 'stringify');
     const serializedReports = () => serialize.mock.calls.filter(([value]) => (
       typeof value === 'object' && value !== null && 'packages' in value && 'relationships' in value
@@ -143,23 +155,19 @@ describe('batch SBOM response', () => {
       tool: 'SecureBuild SBOM Merger',
     });
     expect(serializedReports()).toHaveLength(0);
-    expect(getBatchExternalSboms).toHaveBeenLastCalledWith(
+    expect(getBatchExternalSBOMRefs).toHaveBeenLastCalledWith(
       'test-team', ['sha256:first', 'sha256:second'], 'aarch64',
     );
   });
 
   it('summarizes a single CycloneDX SBOM for the requested architecture', async () => {
-    jest.mocked(teamOwnsDigest).mockResolvedValue(true);
-    jest.mocked(getExternalImageSBOM).mockResolvedValue({
-      sbom: bytes(JSON.stringify({
-        bomFormat: 'CycloneDX',
-        specVersion: '1.6',
-        components: [{ name: 'package' }],
-        dependencies: [],
-        metadata: { timestamp: '2026-10-05T00:00:00Z', tools: { components: [{ name: 'test' }] } },
-      })),
-      source: 'syft',
-    });
+    mockSingle(JSON.stringify({
+      bomFormat: 'CycloneDX',
+      specVersion: '1.6',
+      components: [{ name: 'package' }],
+      dependencies: [],
+      metadata: { timestamp: '2026-10-05T00:00:00Z', tools: { components: [{ name: 'test' }] } },
+    }), 'aarch64');
 
     const response = await GET(singleRequest('arm64', true));
     expect(response.status).toBe(200);
@@ -167,20 +175,17 @@ describe('batch SBOM response', () => {
       format: 'CycloneDX 1.6', components: 1, dependencies: 0,
       generatedAt: '2026-10-05T00:00:00Z', tool: 'test',
     });
-    expect(getExternalImageSBOM).toHaveBeenCalledWith('sha256:first', 'aarch64');
+    expect(getExternalImageSBOMRef).toHaveBeenCalledWith('sha256:first', 'aarch64');
   });
 
   it('returns merged SBOMs for the requested architecture', async () => {
-    jest.mocked(getBatchExternalSboms).mockResolvedValue(new Map([
-      ['sha256:first', result('sha256:first', sbom('first-arm64'))],
-      ['sha256:second', result('sha256:second', sbom('second-arm64'))],
-    ]));
+    mockBatch(sbom('first-arm64'), sbom('second-arm64'), 'aarch64');
 
     const response = await GET(request('arm64'));
 
     expect(response.status).toBe(200);
     expect(response.headers.get('X-SecureBuild-Architecture')).toBe('arm64');
-    expect(getBatchExternalSboms).toHaveBeenCalledWith(
+    expect(getBatchExternalSBOMRefs).toHaveBeenCalledWith(
       'test-team',
       ['sha256:first', 'sha256:second'],
       'aarch64',
@@ -188,68 +193,93 @@ describe('batch SBOM response', () => {
   });
 
   it('returns a single SBOM for the requested architecture without falling back', async () => {
-    jest.mocked(teamOwnsDigest).mockResolvedValue(true);
-    jest.mocked(getExternalImageSBOM).mockResolvedValue({
-      sbom: bytes(sbom('single-arm64')),
-      source: 'syft',
-    });
+    mockSingle(sbom('single-arm64'), 'aarch64');
 
     const response = await GET(singleRequest('arm64'));
 
     expect(response.status).toBe(200);
     expect(response.headers.get('X-SecureBuild-Architecture')).toBe('arm64');
-    expect(getExternalImageSBOM).toHaveBeenCalledWith('sha256:first', 'aarch64');
+    expect(getExternalImageSBOMRef).toHaveBeenCalledWith('sha256:first', 'aarch64');
   });
 
   it('returns 404 instead of falling back when the requested architecture is unavailable', async () => {
     jest.mocked(teamOwnsDigest).mockResolvedValue(true);
-    jest.mocked(getExternalImageSBOM).mockResolvedValue(null);
+    jest.mocked(getExternalImageSBOMRef).mockResolvedValue(null);
 
     const response = await GET(singleRequest('arm64'));
 
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'SBOM not found' });
-    expect(getExternalImageSBOM).toHaveBeenCalledWith('sha256:first', 'aarch64');
+    expect(getExternalImageSBOMRef).toHaveBeenCalledWith('sha256:first', 'aarch64');
   });
 
   it('preserves the legacy single-image fallback when architecture is omitted', async () => {
-    jest.mocked(teamOwnsDigest).mockResolvedValue(true);
-    jest.mocked(getExternalImageSBOM).mockResolvedValue({
-      sbom: bytes(sbom('legacy-default')),
-      source: 'syft',
-    });
+    mockSingle(sbom('legacy-default'));
 
     const response = await GET(singleRequest());
 
     expect(response.status).toBe(200);
     expect(response.headers.has('X-SecureBuild-Architecture')).toBe(false);
-    expect(getExternalImageSBOM).toHaveBeenCalledWith('sha256:first', undefined);
+    expect(getExternalImageSBOMRef).toHaveBeenCalledWith('sha256:first', undefined);
   });
 
   it('skips CPU work when the client disconnects during retrieval', async () => {
     const controller = new AbortController();
     const original = request();
     const aborted = new NextRequest(original.url, { headers: original.headers, signal: controller.signal });
-    const entry = result('sha256:first', sbom('first'));
-    jest.mocked(getBatchExternalSboms).mockImplementation(async () => {
+    jest.mocked(getBatchExternalSBOMRefs).mockImplementation(async () => {
       controller.abort();
-      return new Map([['sha256:first', entry]]);
+      return new Map([['sha256:first', ref('sha256:first')]]);
     });
 
     expect((await GET(aborted)).status).toBe(499);
-    expect(entry.sbom?.byteLength).toBeGreaterThan(0);
+    expect(getSBOM).not.toHaveBeenCalled();
   });
 
-  it('returns a retryable response when the worker queue is full', async () => {
-    jest.mocked(getBatchExternalSboms).mockResolvedValue(new Map([
-      ['sha256:first', result('sha256:first', sbom('first'))],
-    ]));
-    jest.spyOn(pool, 'runSBOMTask').mockRejectedValueOnce(new pool.SBOMPoolBusyError());
+  it('rejects excess work before fetching any blobs, even with an empty worker queue', async () => {
+    mockBatch(sbom('first'), sbom('second'));
+    mockSingle(sbom('first'));
+    const downloading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let reads = 0;
+    jest.mocked(getSBOM).mockImplementation(async digest => {
+      if (++reads === 4) downloading.resolve();
+      await release.promise;
+      return bytes(sbom(digest));
+    });
 
-    const response = await GET(request());
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('1');
-    expect(response.headers.has('X-SecureBuild-Image_Count')).toBe(false);
+    const pending = Array.from({ length: 4 }, () => GET(singleRequest()));
+    try {
+      await downloading.promise;
+      for (const overflow of [singleRequest(), request(), request('amd64', true)]) {
+        const response = await GET(overflow);
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Retry-After')).toBe('1');
+        expect(response.headers.has('X-SecureBuild-Image_Count')).toBe(false);
+      }
+      jest.mocked(getBatchExternalSBOMRefs).mockResolvedValueOnce(new Map());
+      expect((await GET(request())).status).toBe(404);
+      expect(getSBOM).toHaveBeenCalledTimes(4);
+    } finally {
+      release.resolve();
+      const responses = await Promise.all(pending);
+      expect(responses.map(r => r.status)).toEqual([200, 200, 200, 200]);
+    }
+    expect((await GET(request())).status).toBe(200);
+  });
+
+  it('cancels sibling reads after a failed download and skips later batches', async () => {
+    const refs = Array.from({ length: 9 }, (_, i) => ref('sha256:' + i));
+    jest.mocked(getBatchExternalSBOMRefs).mockResolvedValue(new Map(refs.map(r => [r.digest, r])));
+    jest.mocked(getSBOM).mockRejectedValueOnce(new Error('storage failure'))
+      .mockImplementation(async (_digest, _arch, signal) =>
+        new Promise((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason))));
+    const url = 'http://localhost/api/v1/external-image/sbom?' + refs.map(r => 'digest=' + r.digest).join('&');
+    const response = await GET(new NextRequest(url, { headers: request().headers }));
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'Failed to retrieve SBOM' });
+    expect(getSBOM).toHaveBeenCalledTimes(8);
+    expect(jest.mocked(getSBOM).mock.calls[1][2]?.aborted).toBe(true);
   });
 
   it('rejects an unsupported architecture', async () => {
@@ -259,15 +289,12 @@ describe('batch SBOM response', () => {
     expect(await response.json()).toEqual({
       error: 'Invalid architecture. Supported: amd64, arm64',
     });
-    expect(getBatchExternalSboms).not.toHaveBeenCalled();
+    expect(getBatchExternalSBOMRefs).not.toHaveBeenCalled();
   });
 
   it('returns the available SBOM verbatim when another requested SBOM is missing', async () => {
     const body = sbom('first');
-    jest.mocked(getBatchExternalSboms).mockResolvedValue(new Map([
-      ['sha256:first', result('sha256:first', body)],
-      ['sha256:second', result('sha256:second', null)],
-    ]));
+    mockBatch(body);
 
     const response = await GET(request());
 
@@ -279,7 +306,7 @@ describe('batch SBOM response', () => {
   });
 
   it('returns a JSON 404 when no requested SBOM is available', async () => {
-    jest.mocked(getBatchExternalSboms).mockResolvedValue(new Map());
+    jest.mocked(getBatchExternalSBOMRefs).mockResolvedValue(new Map());
 
     const response = await GET(request());
 
@@ -297,10 +324,7 @@ describe('batch SBOM response', () => {
       components: [{ name: 'package' }],
       dependencies: [],
     });
-    jest.mocked(getBatchExternalSboms).mockResolvedValue(new Map([
-      ['sha256:first', result('sha256:first', sbom('first'))],
-      ['sha256:second', result('sha256:second', cycloneDX)],
-    ]));
+    mockBatch(sbom('first'), cycloneDX);
 
     const response = await GET(request('arm64', summaryOnly));
 
@@ -309,10 +333,7 @@ describe('batch SBOM response', () => {
   });
 
   it('returns a JSON 500 when the only available SBOM has malformed JSON', async () => {
-    jest.mocked(getBatchExternalSboms).mockResolvedValue(new Map([
-      ['sha256:first', result('sha256:first', '{invalid JSON')],
-      ['sha256:second', result('sha256:second', null)],
-    ]));
+    mockBatch('{invalid JSON');
 
     const response = await GET(request());
 
@@ -323,10 +344,7 @@ describe('batch SBOM response', () => {
   });
 
   it('returns a JSON 500 when merging fails', async () => {
-    jest.mocked(getBatchExternalSboms).mockResolvedValue(new Map([
-      ['sha256:first', result('sha256:first', sbom('first'))],
-      ['sha256:second', result('sha256:second', '{invalid JSON')],
-    ]));
+    mockBatch(sbom('first'), '{invalid JSON');
 
     const response = await GET(request());
 

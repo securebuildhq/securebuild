@@ -1,8 +1,9 @@
-import { getExternalImageDigestForTag, getExternalImageSBOM, getBatchExternalSboms, getBatchDigestsForTags, teamOwnsDigest, type ImageRefTag, BatchSbomResult } from "@/lib/externalimage/externalimage"
+import { getExternalImageDigestForTag, getExternalImageSBOMRef, getBatchExternalSBOMRefs, getBatchDigestsForTags, teamOwnsDigest, type ImageRefTag, type SBOMRef } from "@/lib/externalimage/externalimage"
 import { parseImageRef, type ExternalImageArchitecture } from "@/lib/externalimage/registry"
 import { NextRequest, NextResponse } from "next/server"
 import { findServiceAccountWithValue } from "@/lib/team/service-account"
-import { runSBOMTask, SBOMPoolBusyError } from "@/lib/sbom/pool"
+import { SBOMPoolBusyError } from "@/lib/sbom/pool"
+import { getSBOMReport, SBOMReadError } from "@/lib/sbom/report"
 import { UnsupportedSBOMFormatError } from "@/lib/sbom/merger"
 import { traceFunction, withTrace } from "@/lib/observability/tracing"
 
@@ -143,17 +144,15 @@ const handleSingleImage = traceFunction('api.external_image.sbom.handleSingleIma
     return NextResponse.json({ error: 'SBOM not found' }, { status: 404 })
   }
 
-  const { sbom, source } = (await getExternalImageSBOM(digest, dbArch)) || { sbom: null, source: null }
-
-  if (!sbom?.byteLength) {
+  const ref = await getExternalImageSBOMRef(digest, dbArch)
+  const report = ref && await getSBOMReport([ref], summaryOnly ? 'summary' : 'single', signal)
+  if (!report) {
     return NextResponse.json({ error: 'SBOM not found' }, { status: 404 })
   }
 
-  const body = await runSBOMTask({ documents: [sbom], mode: summaryOnly ? 'summary' : 'single' }, signal)
-  const response = sbomResponse(body)
-
-  if (source) {
-    response.headers.set('X-SecureBuild-SBOM_Source', source)
+  const response = sbomResponse(report.body)
+  if (ref.source) {
+    response.headers.set('X-SecureBuild-SBOM_Source', ref.source)
   }
 
   response.headers.set('X-SecureBuild-Image_Digest', digest)
@@ -173,35 +172,12 @@ const handleSingleImage = traceFunction('api.external_image.sbom.handleSingleIma
   })
 
 const handleMultipleImages = traceFunction('api.external_image.sbom.handleMultipleImages', async (teamId: string, signal: AbortSignal, inputDigests: string[], inputImages: string[], dbArch?: ExternalImageArchitecture, responseArch?: string | null, summaryOnly = false): Promise<NextResponse> => {
-  const results = await batchListSboms(teamId, inputDigests, inputImages, dbArch);
-
-  const documents: ArrayBuffer[] = []
-  const sbomSources: string[] = []
-  const allDigests = new Set<string>()
-
-  for (const result of results) {
-    if (!result.digest || !result.result) {
-      continue
-    }
-    if (result.result.sbom?.byteLength) {
-      documents.push(result.result.sbom)
-      if (result.result.source) {
-        sbomSources.push(result.result.source)
-      }
-      allDigests.add(result.digest)
-    }
-  }
-
-  if (documents.length === 0) {
-    return NextResponse.json({ error: 'No SBOMs found for the requested images' }, { status: 404 })
-  }
-
-  let response: NextResponse
+  const refs = await batchListSboms(teamId, inputDigests, inputImages, dbArch)
+  let report
   try {
-    const body = await runSBOMTask({ documents, mode: summaryOnly ? 'summary' : 'merge' }, signal)
-    response = sbomResponse(body)
+    report = await getSBOMReport(refs, summaryOnly ? 'summary' : 'merge', signal)
   } catch (error) {
-    if (signal.aborted || error instanceof SBOMPoolBusyError) {
+    if (signal.aborted || error instanceof SBOMPoolBusyError || error instanceof SBOMReadError) {
       throw error
     }
     console.error('Failed to merge SBOMs:', error)
@@ -209,7 +185,13 @@ const handleMultipleImages = traceFunction('api.external_image.sbom.handleMultip
     return NextResponse.json({ error: message }, { status: 500 })
   }
 
-  // Set headers for multiple images
+  if (!report) {
+    return NextResponse.json({ error: 'No SBOMs found for the requested images' }, { status: 404 })
+  }
+
+  const response = sbomResponse(report.body)
+  const allDigests = new Set(report.refs.map(ref => ref.digest))
+  const sbomSources = report.refs.map(ref => ref.source).filter(Boolean)
   if (sbomSources.length > 0) {
     response.headers.set('X-SecureBuild-SBOM_Source', sbomSources.join(','))
   }
@@ -230,21 +212,7 @@ const handleMultipleImages = traceFunction('api.external_image.sbom.handleMultip
     })
   })
 
-type ResultEntry = {
-  input: string
-  digest: string | null
-  result: BatchSbomResult | null
-  not_found: boolean
-}
-
-const batchListSboms = traceFunction('api.external_image.sbom.batchListSboms', async (teamId: string, inputDigests: string[], inputImages: string[], arch: ExternalImageArchitecture = 'x86_64'): Promise<ResultEntry[]> => {
-  const results: ResultEntry[] = []
-
-  if (inputDigests.length === 0 && inputImages.length === 0) {
-    return results
-  }
-
-  // Step 1: Parse image URLs into ImageRefTag objects
+const batchListSboms = traceFunction('api.external_image.sbom.batchListSboms', async (teamId: string, inputDigests: string[], inputImages: string[], arch: ExternalImageArchitecture = 'x86_64'): Promise<SBOMRef[]> => {
   const imageRefTags: ImageRefTag[] = []
   for (const imageUrl of inputImages) {
     const parsed = parseImageRef(imageUrl)
@@ -255,56 +223,16 @@ const batchListSboms = traceFunction('api.external_image.sbom.batchListSboms', a
     })
   }
 
-  // Step 2: Get digests for all image URLs in a single query
   const imageUrlDigests = imageRefTags.length > 0
     ? await getBatchDigestsForTags(teamId, imageRefTags)
     : []
 
-  // Step 3: Collect all digests and map inputs to digests
-  const allDigests = new Set<string>()
-  const inputToDigestMap = new Map<string, string | undefined>()
-
-  // Add digests from inputDigests
-  for (const digest of inputDigests) {
-    allDigests.add(digest)
-    inputToDigestMap.set(digest, digest)
-  }
-
-  // Add digests from image URLs
-  for (const [index, imageUrl] of inputImages.entries()) {
-    const digest = imageUrlDigests[index]
-
-    inputToDigestMap.set(imageUrl, digest)
-
-    if (digest) {
-      allDigests.add(digest)
-    }
-  }
-
-  // Step 4: Get SBOM results for all digests (team ownership validated via JOIN)
-  const sbomResults = allDigests.size > 0
-    ? await getBatchExternalSboms(teamId, [...allDigests], arch)
-    : new Map<string, BatchSbomResult>()
-
-  // Step 5: Build the results array
-  for (const input of [...inputDigests, ...inputImages]) {
-    const digest = inputToDigestMap.get(input) || null;
-    let sbomData: BatchSbomResult | null = null;
-    if (digest) {
-      sbomData = sbomResults.get(digest) || null;
-      if (!sbomData?.hasAccess) {
-        sbomData = null;
-      }
-    }
-    results.push({
-      input: input,
-      digest: digest,
-      result: sbomData,
-      not_found: sbomData === null,
-    })
-  }
-
-  return results
+  // Recheck ownership on every request, including ones that join a pending
+  // summary. Keep repeated digests in the original order for SPDX IDs.
+  const digests = [...inputDigests, ...imageUrlDigests].filter((digest): digest is string => !!digest)
+  if (!digests.length) return []
+  const accessible = await getBatchExternalSBOMRefs(teamId, [...new Set(digests)], arch)
+  return digests.map(digest => accessible.get(digest)).filter((ref): ref is SBOMRef => !!ref)
 },
   {
     getTags: (teamId: string, inputDigests: string[], inputImages: string[], arch: ExternalImageArchitecture = 'x86_64') => ({

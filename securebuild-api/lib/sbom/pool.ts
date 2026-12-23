@@ -13,15 +13,16 @@ export class SBOMPoolBusyError extends Error {}
 // gauges' source and the worker limit across both, without starting idle workers.
 interface PoolState {
   options: ReturnType<typeof getSBOMPoolOptions>;
+  reserved: number;
   pool?: Piscina<ReturnType<typeof move>, SBOMResult>;
   metrics?: ReturnType<typeof createSBOMPoolMetrics>;
 }
 
 const runtime = globalThis as typeof globalThis & { sbomPool?: PoolState };
-const state: PoolState = runtime.sbomPool ??= { options: getSBOMPoolOptions() };
+const state: PoolState = runtime.sbomPool ??= { options: getSBOMPoolOptions(), reserved: 0 };
 
 export function registerSBOMPoolMetrics() {
-  state.metrics ??= createSBOMPoolMetrics(state.options, () => state.pool);
+  state.metrics ??= createSBOMPoolMetrics(state.options, () => state.pool, () => state.reserved);
 }
 
 function getPool() {
@@ -37,17 +38,45 @@ function getPool() {
   return state.pool;
 }
 
-// Takes ownership of the input buffers. Several tags can resolve to the
-// same digest, so only transfer each buffer once, preserving input order.
-export function runSBOMTask(task: SBOMTask, signal: AbortSignal): Promise<ArrayBuffer> {
+// Reserve synchronously before starting any storage I/O. Checking queueSize
+// alone would let a burst of requests all start downloading while it is zero.
+type SBOMJob = {
+  mode: SBOMTask['mode'];
+  documents: ArrayBuffer[] | (() => Promise<ArrayBuffer[]>);
+};
+
+export function runSBOMTask(task: SBOMJob, signal: AbortSignal): Promise<ArrayBuffer | null> {
   return withTrace('lib.sbom.runSBOMTask', async span => {
     const { mode } = task;
     let outcome: JobOutcome = 'failed';
+    let reserved = false;
     try {
       signal.throwIfAborted();
-      const workers = getPool();
       span?.setAttribute('sbom.mode', mode);
-      span?.setAttribute('sbom.documents', task.documents.length);
+      if (state.reserved >= state.options.maxThreads + state.options.maxQueue) {
+        outcome = 'rejected';
+        throw new SBOMPoolBusyError('SBOM processing capacity exhausted');
+      }
+      state.reserved++;
+      reserved = true;
+
+      let documents = task.documents;
+      if (typeof documents === 'function') {
+        const started = performance.now();
+        try {
+          documents = await documents();
+        } finally {
+          state.metrics?.read.record((performance.now() - started) / 1000, { mode });
+        }
+        signal.throwIfAborted();
+      }
+      if (!documents.length) {
+        outcome = 'empty';
+        return null;
+      }
+
+      const workers = getPool();
+      span?.setAttribute('sbom.documents', documents.length);
       span?.setAttribute('sbom.queue_size', workers.queueSize);
       if (workers.queueSize >= workers.options.maxQueue) {
         outcome = 'rejected';
@@ -56,8 +85,8 @@ export function runSBOMTask(task: SBOMTask, signal: AbortSignal): Promise<ArrayB
       // Node's monotonic clock has the same origin on all worker threads.
       const submittedAt = performance.now();
       const result = await workers.run(move({
-        [valueSymbol]: task,
-        [transferableSymbol]: [...new Set(task.documents)],
+        [valueSymbol]: { mode, documents },
+        [transferableSymbol]: [...new Set(documents)],
       }), { signal });
       if ('unsupportedFormat' in result) {
         throw new UnsupportedSBOMFormatError(result.unsupportedFormat);
@@ -67,6 +96,7 @@ export function runSBOMTask(task: SBOMTask, signal: AbortSignal): Promise<ArrayB
       state.metrics?.run.record(result.runMs / 1000, { mode });
       return result.body;
     } finally {
+      if (reserved) state.reserved--;
       if (outcome === 'failed' && signal.aborted) outcome = 'canceled';
       state.metrics?.jobs.add(1, { mode, outcome });
     }

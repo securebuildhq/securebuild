@@ -25,7 +25,7 @@ it('transfers a shared digest once while preserving duplicate inputs', async () 
     new AbortController().signal,
   );
   expect(input.byteLength).toBe(0);
-  expect(JSON.parse(new TextDecoder().decode(result))).toMatchObject({
+  expect(JSON.parse(new TextDecoder().decode(result!))).toMatchObject({
     components: 1,
     tool: 'SecureBuild SBOM Merger',
   });
@@ -37,7 +37,7 @@ it('limits outstanding jobs and routes concurrent responses back to the right ca
   const jobs = names.map(name => runSingle(name));
   await expect(runSingle('overflow')).rejects.toThrow(SBOMPoolBusyError);
   const results = await Promise.all(jobs);
-  expect(results.map(result => JSON.parse(new TextDecoder().decode(result)).packages[0].name))
+  expect(results.map(result => JSON.parse(new TextDecoder().decode(result!)).packages[0].name))
     .toEqual(names);
   await expect(runSingle('after drain')).resolves.toBeDefined();
 });
