@@ -64,7 +64,9 @@ export function getSBOMPoolOptions(env: Record<string, string | undefined> = pro
 
   const maxThreads = integer('SBOM_POOL_MAX_THREADS', 2, 1, 128);
   return {
-    minThreads: integer('SBOM_POOL_MIN_THREADS', 1, 0, maxThreads),
+    // Piscina only restores the minimum after aborting a running job.
+    // At zero, the last worker can exit with a full queue and strand it.
+    minThreads: integer('SBOM_POOL_MIN_THREADS', 1, 1, maxThreads),
     maxThreads,
     maxQueue: integer('SBOM_POOL_MAX_QUEUE', 2, 1, 2_147_483_647),
     idleTimeout: integer('SBOM_POOL_IDLE_TIMEOUT_MS', 60_000, 0, 2_147_483_647),

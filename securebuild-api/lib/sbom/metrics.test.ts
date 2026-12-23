@@ -11,11 +11,11 @@ it('keeps the default limits for missing, invalid, or conflicting overrides', ()
   const defaults = { minThreads: 1, maxThreads: 2, maxQueue: 2, idleTimeout: 60_000 };
   expect(getSBOMPoolOptions({})).toEqual(defaults);
   expect(getSBOMPoolOptions({
-    SBOM_POOL_MIN_THREADS: '0',
+    SBOM_POOL_MIN_THREADS: '2',
     SBOM_POOL_MAX_THREADS: '4',
     SBOM_POOL_MAX_QUEUE: '8',
     SBOM_POOL_IDLE_TIMEOUT_MS: '0',
-  })).toEqual({ minThreads: 0, maxThreads: 4, maxQueue: 8, idleTimeout: 0 });
+  })).toEqual({ minThreads: 2, maxThreads: 4, maxQueue: 8, idleTimeout: 0 });
 
   const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
   try {
@@ -25,7 +25,8 @@ it('keeps the default limits for missing, invalid, or conflicting overrides', ()
       SBOM_POOL_MAX_QUEUE: '2.5',
       SBOM_POOL_IDLE_TIMEOUT_MS: '2147483648',
     })).toEqual(defaults);
-    expect(warn).toHaveBeenCalledTimes(4);
+    expect(getSBOMPoolOptions({ SBOM_POOL_MIN_THREADS: '0', SBOM_POOL_MAX_THREADS: '1' }).minThreads).toBe(1);
+    expect(warn).toHaveBeenCalledTimes(5);
   } finally {
     warn.mockRestore();
   }
@@ -76,16 +77,25 @@ it('reports custom capacity, saturation, job outcomes and timings through OpenTe
     await expect(run('{')).rejects.toThrow();
     await expect(run('{}', AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
 
+    // An abort terminates the only worker. Its replacement must drain the
+    // queue without waiting for another submission to start a worker.
+    const controller = new AbortController();
+    const running = run(JSON.stringify({ data: 'x'.repeat(1_000_000) }), controller.signal);
+    const queued = run();
+    controller.abort();
+    await expect(running).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(queued).resolves.toBeDefined();
+
     const drained = await snapshot();
     expect(drained('active_threads')[0].value).toBe(0);
     expect(drained('queue_size')[0].value).toBe(0);
-    for (const [outcome, value] of Object.entries({ completed: 2, rejected: 1, failed: 1, canceled: 1 })) {
+    for (const [outcome, value] of Object.entries({ completed: 3, rejected: 1, failed: 1, canceled: 2 })) {
       expect(drained('jobs')).toContainEqual(expect.objectContaining({
         attributes: { mode: 'single', outcome }, value,
       }));
     }
     for (const name of ['wait_seconds', 'run_seconds']) {
-      expect(drained(name)).toMatchObject([{ attributes: { mode: 'single' }, value: { count: 2 } }]);
+      expect(drained(name)).toMatchObject([{ attributes: { mode: 'single' }, value: { count: 3 } }]);
     }
   } finally {
     metrics.disable();

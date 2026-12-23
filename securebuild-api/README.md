@@ -9,7 +9,7 @@ setting.
 
 | Variable | Default | Accepted values |
 | --- | ---: | --- |
-| `SBOM_POOL_MIN_THREADS` | 1 | 0 through the configured maximum thread count |
+| `SBOM_POOL_MIN_THREADS` | 1 | 1 through the configured maximum thread count |
 | `SBOM_POOL_MAX_THREADS` | 2 | 1 through 128 |
 | `SBOM_POOL_MAX_QUEUE` | 2 | 1 through 2,147,483,647 waiting jobs |
 | `SBOM_POOL_IDLE_TIMEOUT_MS` | 60000 | 0 through 2,147,483,647 ms before retiring idle threads above the minimum |
