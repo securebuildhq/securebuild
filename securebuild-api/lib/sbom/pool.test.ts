@@ -49,14 +49,39 @@ it('skips disconnected requests before transferring any bytes', async () => {
   expect(input.byteLength).toBeGreaterThan(0);
 });
 
+it('skips downloads when canceling a running job leaves the queue full', async () => {
+  await Promise.all([runSingle('warm first'), runSingle('warm second')]);
+
+  // Keep everything in one turn so no worker reply can drain the queue.
+  const controller = new AbortController();
+  const running = runSingle('x'.repeat(1_000_000), controller.signal);
+  const remaining = [runSingle('other'), runSingle('queued 1'), runSingle('queued 2')];
+  controller.abort();
+  await expect(running).rejects.toMatchObject({ name: 'AbortError' });
+
+  const load = jest.fn(async () => [document('retry')]);
+  try {
+    await expect(runSBOMTask({ mode: 'summary', documents: load }, new AbortController().signal))
+      .rejects.toThrow(SBOMPoolBusyError);
+    expect(load).not.toHaveBeenCalled();
+  } finally {
+    await Promise.all(remaining);
+  }
+  await expect(runSingle('after drain')).resolves.not.toBeNull();
+});
+
 it('drops canceled queued jobs without losing the other requests', async () => {
   const controller = new AbortController();
   const first = runSingle('first');
   const second = runSingle('second');
+  const queued = runSingle('queued');
   const canceled = runSingle('canceled', controller.signal);
   controller.abort();
   await expect(canceled).rejects.toMatchObject({ name: 'AbortError' });
-  await Promise.all([first, second, runSingle('replacement')]);
+  const load = jest.fn(async () => [document('replacement')]);
+  const replacement = runSBOMTask({ mode: 'single', documents: load }, new AbortController().signal);
+  await Promise.all([first, second, queued, replacement]);
+  expect(load).toHaveBeenCalledTimes(1);
 });
 
 it('processes subsequent reports after malformed input', async () => {

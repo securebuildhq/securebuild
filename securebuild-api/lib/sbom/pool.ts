@@ -53,7 +53,10 @@ export function runSBOMTask(task: SBOMJob, signal: AbortSignal): Promise<ArrayBu
     try {
       signal.throwIfAborted();
       span?.setAttribute('sbom.mode', mode);
-      if (state.reserved >= state.options.maxThreads + state.options.maxQueue) {
+      // Canceling a running job can remove a worker without freeing a queue
+      // slot. Recheck at dispatch too, since the queue can change during I/O.
+      const queueFull = (state.pool?.queueSize ?? 0) >= state.options.maxQueue;
+      if (queueFull || state.reserved >= state.options.maxThreads + state.options.maxQueue) {
         outcome = 'rejected';
         throw new SBOMPoolBusyError('SBOM processing capacity exhausted');
       }
