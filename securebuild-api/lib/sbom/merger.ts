@@ -152,11 +152,58 @@ export function mergeSBOMs(sbomStrings: string[]): string {
   return mergedJSON;
 }
 
-export function summarizeMergedSBOMs(sbomStrings: string[]): SBOMSummary {
-  const document = sbomStrings.length === 1
-    ? JSON.parse(sbomStrings[0])
-    : mergeSBOMDocuments(sbomStrings);
-  return summarizeSBOM(document);
+const mergedVersion = 'SPDX-2.3';
+const mergedTool = 'SecureBuild SBOM Merger';
+
+// Decode and parse one input at a time. Keep only the first ID for each
+// package and the distinct relationship keys, never the merged SPDX payload.
+export function summarizeMergedSBOMs(inputs: readonly (string | ArrayBuffer)[]): SBOMSummary {
+  const decoder = new TextDecoder();
+  const decode = (input: string | ArrayBuffer) => typeof input === 'string' ? input : decoder.decode(input);
+  if (inputs.length === 1) {
+    return summarizeSBOM(JSON.parse(decode(inputs[0])));
+  }
+
+  const packageIds = new Map<string, string>();
+  const relationships = new Set<string>();
+  inputs.forEach((input, index) => {
+    const doc = parseMergeInput(decode(input), index);
+    const prefix = `Doc${index}`;
+    // Local IDs only resolve within this document. References to a duplicate
+    // package in another document use that package's first merged ID.
+    const ids = new Map<string, string>();
+    for (const pkg of doc.packages) {
+      const key = createPackageKey(pkg);
+      const id = prefixedId(prefix, pkg.SPDXID);
+      const canonical = packageIds.get(key);
+      if (!canonical) packageIds.set(key, id);
+      ids.set(id, canonical ?? id);
+    }
+
+    for (const rel of doc.relationships) {
+      relationships.add(relationshipKey(
+        resolveFinalSPDXID(rel.spdxElementId, prefix, ids),
+        rel.relationshipType,
+        resolveFinalSPDXID(rel.relatedSpdxElement, prefix, ids),
+      ));
+    }
+  });
+
+  return {
+    format: mergedVersion.replace(/^SPDX-/, 'SPDX '),
+    components: packageIds.size,
+    dependencies: relationships.size,
+    generatedAt: new Date().toISOString(),
+    tool: mergedTool,
+  };
+}
+
+function prefixedId(prefix: string, id: string): string {
+  return `SPDXRef-${prefix}-${id.replace(/^SPDXRef-/, '')}`;
+}
+
+function relationshipKey(from: string, type: string, to: string): string {
+  return `${from}-${type}-${to}`;
 }
 
 export class UnsupportedSBOMFormatError extends Error {}
@@ -172,21 +219,22 @@ function isMergeableSPDX(value: unknown): value is SPDXDocument {
     Array.isArray(document.relationships);
 }
 
+function parseMergeInput(source: string, index: number): SPDXDocument {
+  let document: unknown;
+  try {
+    document = JSON.parse(source);
+  } catch (error) {
+    console.warn(`Failed to parse SBOM document ${index}:`, error);
+    throw new Error(`Failed to parse SBOM document ${index}: ${error}`);
+  }
+  if (!isMergeableSPDX(document)) {
+    throw new UnsupportedSBOMFormatError('Multi-image SBOM merges require SPDX JSON with packages and relationships');
+  }
+  return document;
+}
+
 function mergeSBOMDocuments(sbomStrings: string[]): SPDXDocument {
-  const documents = sbomStrings.map((source, index) => {
-    let document: unknown;
-    try {
-      document = JSON.parse(source);
-    } catch (error) {
-      console.warn(`Failed to parse SBOM document ${index}:`, error);
-      throw new Error(`Failed to parse SBOM document ${index}: ${error}`);
-    }
-    if (!isMergeableSPDX(document)) {
-      throw new UnsupportedSBOMFormatError('Multi-image SBOM merges require SPDX JSON with packages and relationships');
-    }
-    return document;
-  });
-  return createMergedDocument(documents);
+  return createMergedDocument(sbomStrings.map(parseMergeInput));
 }
 
 /**
@@ -201,9 +249,9 @@ function createMergedDocument(docs: SPDXDocument[]): SPDXDocument {
     dataLicense: 'CC0-1.0',
     creationInfo: {
       created: now,
-      creators: ['Tool: SecureBuild SBOM Merger'],
+      creators: [`Tool: ${mergedTool}`],
     },
-    spdxVersion: 'SPDX-2.3',
+    spdxVersion: mergedVersion,
     documentNamespace: `https://securebuild.io/merged-sbom/${Date.now()}`,
     packages: [],
     relationships: [],
@@ -222,11 +270,11 @@ function createMergedDocument(docs: SPDXDocument[]): SPDXDocument {
   const allSnippets = new Map<string, SPDXSnippet>();
   const allAnnotations = new Map<string, SPDXAnnotation>();
   const allExtractedLicensingInfo = new Map<string, ExtractedLicensingInfo>();
-  const spdxIdMapping = new Map<string, string>(); // Maps original SPDX IDs to final merged SPDX IDs
 
   // Merge packages, avoiding duplicates
   docs.forEach((doc, docIndex) => {
     const docPrefix = `Doc${docIndex}`;
+    const spdxIdMapping = new Map<string, string>();
     
     // Add external document reference
     if (doc.documentNamespace) {
@@ -247,7 +295,7 @@ function createMergedDocument(docs: SPDXDocument[]): SPDXDocument {
       // First, create the package with prefixed SPDX ID
       const newPkg = {
         ...pkg,
-        SPDXID: `SPDXRef-${docPrefix}-${pkg.SPDXID.replace(/^SPDXRef-/, '')}`,
+        SPDXID: prefixedId(docPrefix, pkg.SPDXID),
       };
       
       // Create a unique package identifier based on name, version, and transformed SPDX ID
@@ -272,13 +320,13 @@ function createMergedDocument(docs: SPDXDocument[]): SPDXDocument {
     // Merge relationships with updated SPDX IDs
     doc.relationships.forEach(rel => {
       const newRel: SPDXRelationship = {
-        spdxElementId: resolveFinalSPDXID(rel.spdxElementId, docPrefix, doc.SPDXID, spdxIdMapping),
+        spdxElementId: resolveFinalSPDXID(rel.spdxElementId, docPrefix, spdxIdMapping),
         relationshipType: rel.relationshipType,
-        relatedSpdxElement: resolveFinalSPDXID(rel.relatedSpdxElement, docPrefix, doc.SPDXID, spdxIdMapping),
+        relatedSpdxElement: resolveFinalSPDXID(rel.relatedSpdxElement, docPrefix, spdxIdMapping),
         comment: rel.comment,
       };
       
-      const relKey = `${newRel.spdxElementId}-${newRel.relationshipType}-${newRel.relatedSpdxElement}`;
+      const relKey = relationshipKey(newRel.spdxElementId, newRel.relationshipType, newRel.relatedSpdxElement);
       relationshipSet.set(relKey, newRel);
     });
 
@@ -286,7 +334,7 @@ function createMergedDocument(docs: SPDXDocument[]): SPDXDocument {
     doc.files?.forEach(file => {
       const newFile = {
         ...file,
-        SPDXID: `SPDXRef-${docPrefix}-${file.SPDXID.replace(/^SPDXRef-/, '')}`,
+        SPDXID: prefixedId(docPrefix, file.SPDXID),
       };
       allFiles.set(newFile.SPDXID, newFile);
     });
@@ -294,7 +342,7 @@ function createMergedDocument(docs: SPDXDocument[]): SPDXDocument {
     doc.snippets?.forEach(snippet => {
       const newSnippet = {
         ...snippet,
-        SPDXID: `SPDXRef-${docPrefix}-${snippet.SPDXID.replace(/^SPDXRef-/, '')}`,
+        SPDXID: prefixedId(docPrefix, snippet.SPDXID),
       };
       allSnippets.set(newSnippet.SPDXID, newSnippet);
     });
@@ -302,7 +350,7 @@ function createMergedDocument(docs: SPDXDocument[]): SPDXDocument {
     doc.annotations?.forEach(annotation => {
       const newAnnotation = {
         ...annotation,
-        spdxElementId: updateSPDXID(annotation.spdxElementId, docPrefix, doc.SPDXID),
+        spdxElementId: updateSPDXID(annotation.spdxElementId, docPrefix),
       };
       allAnnotations.set(`${newAnnotation.spdxElementId}-${newAnnotation.annotationDate}`, newAnnotation);
     });
@@ -401,19 +449,18 @@ function mergePackages(existing: SPDXPackage, newPkg: SPDXPackage): SPDXPackage 
 /**
  * Resolves the final SPDX ID after applying document prefix and deduplication mapping
  */
-function resolveFinalSPDXID(id: string, docPrefix: string, originalDocID: string, spdxIdMapping: Map<string, string>): string {
+function resolveFinalSPDXID(id: string, docPrefix: string, spdxIdMapping: Map<string, string>): string {
   // First apply document prefix transformation
-  const prefixedId = updateSPDXID(id, docPrefix, originalDocID);
+  const prefixed = updateSPDXID(id, docPrefix);
   
   // Then check if this ID has been mapped due to package deduplication
-  return spdxIdMapping.get(prefixedId) || prefixedId;
+  return spdxIdMapping.get(prefixed) ?? prefixed;
 }
 
 /**
  * Updates SPDX IDs with document prefix, handling special cases
  */
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-function updateSPDXID(id: string, docPrefix: string, originalDocID: string): string {
+function updateSPDXID(id: string, docPrefix: string): string {
   if (id === 'SPDXRef-DOCUMENT') {
     // For relationships, we should reference the main document, not create a DocumentRef-
     // DocumentRef- prefixes are for external document references, not SPDX elements
@@ -424,9 +471,5 @@ function updateSPDXID(id: string, docPrefix: string, originalDocID: string): str
     return id; // Already a document reference
   }
   
-  if (id.startsWith('SPDXRef-')) {
-    return `SPDXRef-${docPrefix}-${id.replace(/^SPDXRef-/, '')}`;
-  }
-  
-  return `SPDXRef-${docPrefix}-${id}`;
+  return prefixedId(docPrefix, id);
 }

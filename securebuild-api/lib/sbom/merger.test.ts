@@ -56,6 +56,52 @@ describe('SBOM Merger', () => {
     }
   });
 
+  it('matches the full merge for renamed packages, package-manager keys and file references', () => {
+    const document = (id: string, locator: string) => {
+      const pkg = createBasicPackage('shared', '1', id);
+      pkg.externalRefs = [{
+        referenceCategory: 'PACKAGE-MANAGER', referenceType: 'purl', referenceLocator: locator,
+      }];
+      const doc = createBasicSPDXDocument(id, [pkg], [
+        { spdxElementId: 'SPDXRef-DOCUMENT', relationshipType: 'DESCRIBES', relatedSpdxElement: id },
+        { spdxElementId: id, relationshipType: 'CONTAINS', relatedSpdxElement: 'SPDXRef-file' },
+        { spdxElementId: id, relationshipType: 'DEPENDS_ON', relatedSpdxElement: 'DocumentRef-other:SPDXRef-lib' },
+      ]);
+      doc.files = [{ SPDXID: 'SPDXRef-file', fileName: 'file' }];
+      return JSON.stringify(doc);
+    };
+    const inputs = [document('SPDXRef-a', 'p1'), document('SPDXRef-b', 'p1'), document('SPDXRef-a', 'p2')];
+    const full = JSON.parse(mergeSBOMs(inputs));
+    const summary = summarizeMergedSBOMs(inputs);
+    expect(summary).toEqual({
+      components: full.packages.length, dependencies: full.relationships.length,
+      format: 'SPDX 2.3', generatedAt: expect.any(String), tool: 'SecureBuild SBOM Merger',
+    });
+    expect(summary).toMatchObject({ components: 2, dependencies: 7 });
+  });
+
+  it('matches full merge counts for repeated real SBOMs decoded from worker buffers', () => {
+    const inputs = ['alpine-latest', 'alpine-321', 'hello-world-latest', 'alpine-latest']
+      .map(name => fs.readFileSync(path.join(__dirname, 'testdata', name + '.sbom'), 'utf8'));
+    const full = JSON.parse(mergeSBOMs(inputs));
+    const summary = summarizeMergedSBOMs(inputs.map(input => new TextEncoder().encode(input).buffer));
+    expect(summary.components).toBe(full.packages.length);
+    expect(summary.dependencies).toBe(full.relationships.length);
+  });
+
+  it('never traverses unrelated metadata for a summary', () => {
+    const input = JSON.stringify({
+      ...createBasicSPDXDocument('test', [createBasicPackage('shared')]),
+      files: [null], snippets: [null], annotations: [null], hasExtractedLicensingInfos: [null],
+    });
+    expect(summarizeMergedSBOMs([input, input])).toMatchObject({ components: 1, dependencies: 0 });
+  });
+
+  it('reports the index of malformed summary input', () => {
+    const doc = JSON.stringify(createBasicSPDXDocument('valid'));
+    expect(() => summarizeMergedSBOMs([doc, '{'])).toThrow('Failed to parse SBOM document 1');
+  });
+
   describe('mergeSBOMs', () => {
     it('should return single SBOM when only one is provided', () => {
       const doc1 = createBasicSPDXDocument('test-doc');

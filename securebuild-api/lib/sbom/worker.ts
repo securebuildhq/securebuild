@@ -14,7 +14,6 @@ export type SBOMResult =
 export default function processSBOM({ documents, mode }: SBOMTask) {
   const startedAt = performance.now();
   const decoder = new TextDecoder();
-  const inputs = documents.map(buffer => decoder.decode(buffer));
 
   try {
     let json: string;
@@ -22,13 +21,13 @@ export default function processSBOM({ documents, mode }: SBOMTask) {
       case 'single':
         // Preserve the single-image route's compact JSON response. A batch
         // with one available document still returns the original text.
-        json = JSON.stringify(JSON.parse(inputs[0]));
+        json = JSON.stringify(JSON.parse(decoder.decode(documents[0])));
         break;
       case 'merge':
-        json = mergeSBOMs(inputs);
+        json = mergeSBOMs(documents.map(buffer => decoder.decode(buffer)));
         break;
       case 'summary':
-        json = JSON.stringify(summarizeMergedSBOMs(inputs));
+        json = JSON.stringify(summarizeMergedSBOMs(documents));
         break;
     }
     const body = new TextEncoder().encode(json).buffer;
