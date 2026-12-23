@@ -1,18 +1,24 @@
 securebuild-api/lib/sbom/report.ts
   s_fe707aeb54fd0f::t_d75fa47d8b249f 1-48
+  s_fe707aeb54fd0f::t_9d8d9ce60d2d43 1-2,3-14,19-20,21,42,48
 securebuild-api/app/api/v1/external-image/sbom/route.ts
   s_fe707aeb54fd0f::t_d75fa47d8b249f 1,5-6,147-149,153-155,175-176,178,180,188-194,215,230-235
+  s_fe707aeb54fd0f::t_db9accc0f7c680 1,5-6,147,149,154-155,175-176,180,188-191,193-194,215,230-235
 securebuild-api/lib/externalimage/externalimage-sbom.test.ts
   s_fe707aeb54fd0f::t_d75fa47d8b249f 4-6,9,43,46-54,56-59
+  s_fe707aeb54fd0f::t_cc774ef02453dd 4-6,9,43,46-48,58-59
 securebuild-api/lib/externalimage/blobstore.ts
   s_fe707aeb54fd0f::t_d75fa47d8b249f 79,81,85,91-97,122,125
+  s_fe707aeb54fd0f::t_9d8d9ce60d2d43 79,81,85,91-97,122,125
 securebuild-api/lib/sbom/metrics.ts
   s_fe707aeb54fd0f::t_d75fa47d8b249f 5,10,13,21,26,31,40,43
 securebuild-api/lib/externalimage/externalimage.ts
   s_fe707aeb54fd0f::t_d75fa47d8b249f 261,273,294,296,876,878,880,1164-1166,1170,1193,1214-1217,1220,1222
+  s_fe707aeb54fd0f::t_9d8d9ce60d2d43 261,273,294,296,876,878,880,1164-1166,1170,1193,1214-1217,1220,1222
 securebuild-api/app/api/v1/external-image/sbom/route.test.ts
   s_fe707aeb54fd0f::t_d75fa47d8b249f 2,6,12-13,15-16,54-71,107,125,134,158,164-170,178,182,188,196,202,207,213,217,223,230,232,236,292,297,309,327,336,347
   s_fe707aeb54fd0f::t_d249313d4ceb4a 9-11,239-249,251-282
+  s_fe707aeb54fd0f::t_cc774ef02453dd 2,6,12-13,15-16,54-71,107,125,134,158,164-170,178,182,188,196,202,207,213,217,223,230,232,236,292,297,309,327,336,347
 securebuild-api/lib/sbom/pool.ts
   s_fe707aeb54fd0f::t_d75fa47d8b249f 16,22,25,41-48,52,56-79,88-89,99
 securebuild-api/lib/sbom/pool.test.ts
