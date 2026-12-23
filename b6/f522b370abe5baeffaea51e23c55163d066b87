@@ -1,0 +1,22 @@
+securebuild-api/lib/sbom/pool.test.ts
+  s_fe707aeb54fd0f::t_fcab7fb85d6dd7 52-56,58-69,71-72,77,83
+  s_fe707aeb54fd0f::t_bfb63f9908a1fa 57,70,81-82,84
+securebuild-api/lib/sbom/pool.ts
+  s_fe707aeb54fd0f::t_bfb63f9908a1fa 56-59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b6f522b370abe5baeffaea51e23c55163d066b87",
+  "prompts": {},
+  "sessions": {
+    "s_fe707aeb54fd0f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a36c-2622-7032-9295-9844279a085c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
