@@ -1,5 +1,6 @@
 import { getSBOM } from '../externalimage/blobstore';
 import type { SBOMRef } from '../externalimage/externalimage';
+import { getActiveSpan } from '../observability/tracing';
 import { runSBOMTask } from './pool';
 import type { SBOMTask } from './worker';
 
@@ -12,10 +13,7 @@ interface Report {
   refs: SBOMRef[];
 }
 
-export async function getSBOMReport(refs: SBOMRef[], mode: SBOMTask['mode'], signal: AbortSignal): Promise<Report | null> {
-  signal.throwIfAborted();
-  if (!refs.length) return null;
-
+async function buildReport(refs: SBOMRef[], mode: SBOMTask['mode'], signal: AbortSignal): Promise<Report | null> {
   // A request targets one architecture. Fetch each digest once, then restore
   // input order and duplicates for the merger and response headers.
   const buffers = new Map<string, ArrayBuffer>();
@@ -45,4 +43,55 @@ export async function getSBOMReport(refs: SBOMRef[], mode: SBOMTask['mode'], sig
   }, signal);
   if (!body) return null;
   return { body, refs: refs.filter(ref => buffers.has(ref.digest)) };
+}
+
+interface SummaryJob {
+  controller: AbortController;
+  result: Promise<Report | null>;
+  callers: number;
+}
+
+const summaries = new Map<string, SummaryJob>();
+
+// Only share active summaries. Each caller has already independently resolved
+// its tags, team ownership, architecture and published SBOM versions.
+export async function getSBOMReport(teamId: string, refs: SBOMRef[], mode: SBOMTask['mode'], signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (!refs.length) return null;
+  if (mode !== 'summary') return buildReport(refs, mode, signal);
+
+  // Join before reserving capacity so a full process can still serve callers
+  // waiting for the same result. Only buildReport starts a new pool job.
+  const key = JSON.stringify([teamId, refs]);
+  let job = summaries.get(key);
+  getActiveSpan()?.setAttribute('sbom.summary_shared', !!job);
+  if (!job) {
+    const controller = new AbortController();
+    const result = buildReport(refs, mode, controller.signal).finally(() => {
+      // A replacement may have started while an abandoned job was unwinding.
+      if (summaries.get(key)?.controller === controller) summaries.delete(key);
+    });
+    job = { controller, result, callers: 0 };
+    summaries.set(key, job);
+  }
+
+  return waitForSummary(key, job, signal);
+}
+
+async function waitForSummary(key: string, job: SummaryJob, signal: AbortSignal) {
+  job.callers++;
+  const canceled = Promise.withResolvers<never>();
+  function onAbort() {
+    canceled.reject(signal.reason);
+    if (--job.callers === 0) {
+      if (summaries.get(key) === job) summaries.delete(key);
+      job.controller.abort();
+    }
+  }
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([job.result, canceled.promise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
 }

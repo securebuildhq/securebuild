@@ -4,6 +4,7 @@ import { findServiceAccountWithValue } from '@/lib/team/service-account';
 import type * as merger from '@/lib/sbom/merger';
 import * as pool from '@/lib/sbom/pool';
 import { getSBOM } from '@/lib/externalimage/blobstore';
+import { getActiveSpan } from '@/lib/observability/tracing';
 import { GET } from './route';
 
 jest.mock('@/lib/data/param', () => ({
@@ -19,6 +20,7 @@ jest.mock('@/lib/externalimage/externalimage', () => ({
 jest.mock('@/lib/externalimage/registry', () => ({ parseImageRef: jest.fn() }));
 jest.mock('@/lib/team/service-account', () => ({ findServiceAccountWithValue: jest.fn() }));
 jest.mock('@/lib/observability/tracing', () => ({
+  getActiveSpan: jest.fn(),
   withTrace: (_name: string, fn: () => unknown) => fn(),
   traceFunction: (_name: string, fn: unknown) => fn,
 }));
@@ -158,6 +160,104 @@ describe('batch SBOM response', () => {
     expect(getBatchExternalSBOMRefs).toHaveBeenLastCalledWith(
       'test-team', ['sha256:first', 'sha256:second'], 'aarch64',
     );
+  });
+
+  it('shares overlapping downloads and work, with independent responses and access checks', async () => {
+    mockBatch(sbom('first'), sbom('second'));
+    const run = jest.spyOn(pool, 'runSBOMTask');
+    const leader = { setAttribute: jest.fn() };
+    const follower = { setAttribute: jest.fn() };
+    jest.mocked(getActiveSpan)
+      .mockReturnValueOnce(leader as unknown as ReturnType<typeof getActiveSpan>)
+      .mockReturnValueOnce(follower as unknown as ReturnType<typeof getActiveSpan>);
+    const responses = await Promise.all([GET(request('amd64', true)), GET(request('amd64', true))]);
+    expect(leader.setAttribute).toHaveBeenCalledWith('sbom.summary_shared', false);
+    expect(follower.setAttribute).toHaveBeenCalledWith('sbom.summary_shared', true);
+    expect(findServiceAccountWithValue).toHaveBeenCalledTimes(2);
+    expect(getBatchExternalSBOMRefs).toHaveBeenCalledTimes(2);
+    expect(getSBOM).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(1);
+    const [first, second] = await Promise.all(responses.map(response => response.json()));
+    expect(first).toMatchObject({ components: 2, dependencies: 2 });
+    expect(second).toEqual(first);
+    expect(responses[1].headers.get('X-SecureBuild-Image_Digest')).toBe('sha256:first,sha256:second');
+
+    await GET(request('amd64', true));
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets a matching summary join at capacity and cancels only when both callers leave', async () => {
+    mockSingle(sbom('first'));
+    const full = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const signals: AbortSignal[] = [];
+    jest.mocked(getSBOM).mockImplementation(async (_digest, _arch, signal) => {
+      signals.push(signal!);
+      if (signals.length === 4) full.resolve();
+      await Promise.race([
+        release.promise,
+        new Promise<never>((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason))),
+      ]);
+      return bytes(sbom('first'));
+    });
+    const joined = Promise.withResolvers<void>();
+    const setAttribute = (key: string, value: boolean) => {
+      if (key === 'sbom.summary_shared' && value) joined.resolve();
+    };
+    jest.mocked(getActiveSpan).mockReturnValue({ setAttribute } as unknown as ReturnType<typeof getActiveSpan>);
+    const start = (signal: AbortSignal) => {
+      const req = singleRequest('amd64', true);
+      return GET(new NextRequest(req.url, { headers: req.headers, signal }));
+    };
+    const first = new AbortController();
+    const second = new AbortController();
+    const leader = start(first.signal);
+    const others = Array.from({ length: 3 }, () => GET(singleRequest()));
+    try {
+      await full.promise;
+      expect((await GET(singleRequest())).status).toBe(503);
+      const follower = start(second.signal);
+      await joined.promise;
+      expect(getSBOM).toHaveBeenCalledTimes(4);
+      first.abort();
+      expect((await leader).status).toBe(499);
+      expect(signals.every(signal => !signal.aborted)).toBe(true);
+      second.abort();
+      expect((await follower).status).toBe(499);
+      expect(signals.filter(signal => signal.aborted)).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await Promise.all(others);
+    }
+    expect((await GET(singleRequest('amd64', true))).status).toBe(200);
+    expect(getSBOM).toHaveBeenCalledTimes(5);
+  });
+
+  it('returns a shared read failure to both callers and reads again on retry', async () => {
+    mockSingle(sbom('first'));
+    jest.mocked(getSBOM).mockRejectedValueOnce(new Error('storage failure'));
+    const responses = await Promise.all([GET(singleRequest('amd64', true)), GET(singleRequest('amd64', true))]);
+    expect(responses.map(r => r.status)).toEqual([500, 500]);
+    expect(getSBOM).toHaveBeenCalledTimes(1);
+    expect((await GET(singleRequest('amd64', true))).status).toBe(200);
+    expect(getSBOM).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps inaccessible digests out of a concurrent summary', async () => {
+    mockBatch(sbom('first'), sbom('second'));
+    jest.mocked(getBatchExternalSBOMRefs).mockResolvedValueOnce(new Map([['sha256:first', ref('sha256:first')]]));
+    const [partial, full] = await Promise.all([GET(request(undefined, true)), GET(request(undefined, true))]);
+    expect(partial.headers.get('X-SecureBuild-Image_Digest')).toBe('sha256:first');
+    expect((await partial.json()).components).toBe(1);
+    expect((await full.json()).components).toBe(2);
+  });
+
+  it('checks ownership before joining a single summary', async () => {
+    mockSingle(sbom('first'));
+    jest.mocked(teamOwnsDigest).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const [ok, denied] = await Promise.all([GET(singleRequest(undefined, true)), GET(singleRequest(undefined, true))]);
+    expect([ok.status, denied.status]).toEqual([200, 404]);
+    expect(getSBOM).toHaveBeenCalledTimes(1);
   });
 
   it('summarizes a single CycloneDX SBOM for the requested architecture', async () => {

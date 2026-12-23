@@ -102,7 +102,12 @@ export async function GET(request: NextRequest) {
 
 // Passing an ArrayBuffer directly to Response copies the entire report on
 // the API thread. Stream a view over the buffer transferred by the worker.
-function sbomResponse(body: ArrayBuffer) {
+function sbomResponse(body: ArrayBuffer, summaryOnly: boolean) {
+  // Give each subscriber its own copy of the small shared summary.
+  if (summaryOnly) {
+    return new NextResponse(body, { headers: { 'Content-Type': 'application/json' } })
+  }
+
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(new Uint8Array(body))
@@ -145,12 +150,12 @@ const handleSingleImage = traceFunction('api.external_image.sbom.handleSingleIma
   }
 
   const ref = await getExternalImageSBOMRef(digest, dbArch)
-  const report = ref && await getSBOMReport([ref], summaryOnly ? 'summary' : 'single', signal)
+  const report = ref && await getSBOMReport(teamId, [ref], summaryOnly ? 'summary' : 'single', signal)
   if (!report) {
     return NextResponse.json({ error: 'SBOM not found' }, { status: 404 })
   }
 
-  const response = sbomResponse(report.body)
+  const response = sbomResponse(report.body, summaryOnly)
   if (ref.source) {
     response.headers.set('X-SecureBuild-SBOM_Source', ref.source)
   }
@@ -175,7 +180,7 @@ const handleMultipleImages = traceFunction('api.external_image.sbom.handleMultip
   const refs = await batchListSboms(teamId, inputDigests, inputImages, dbArch)
   let report
   try {
-    report = await getSBOMReport(refs, summaryOnly ? 'summary' : 'merge', signal)
+    report = await getSBOMReport(teamId, refs, summaryOnly ? 'summary' : 'merge', signal)
   } catch (error) {
     if (signal.aborted || error instanceof SBOMPoolBusyError || error instanceof SBOMReadError) {
       throw error
@@ -189,7 +194,7 @@ const handleMultipleImages = traceFunction('api.external_image.sbom.handleMultip
     return NextResponse.json({ error: 'No SBOMs found for the requested images' }, { status: 404 })
   }
 
-  const response = sbomResponse(report.body)
+  const response = sbomResponse(report.body, summaryOnly)
   const allDigests = new Set(report.refs.map(ref => ref.digest))
   const sbomSources = report.refs.map(ref => ref.source).filter(Boolean)
   if (sbomSources.length > 0) {

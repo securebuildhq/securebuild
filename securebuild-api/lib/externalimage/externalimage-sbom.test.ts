@@ -51,7 +51,7 @@ it('bounds concurrent reads of authorized stored SBOMs', async () => {
     documents.push(...(typeof task.documents === 'function' ? await task.documents() : task.documents));
     return new ArrayBuffer(1);
   });
-  await getSBOMReport([...result.values()], 'merge', signal);
+  await getSBOMReport('team-1', [...result.values()], 'merge', signal);
   expect(peakInFlight).toBe(8);
   expect(jest.mocked(getSBOM).mock.calls).toEqual(storedDigests.map(digest => [digest, 'x86_64', expect.any(AbortSignal)]));
   expect(documents.map(document => JSON.parse(new TextDecoder().decode(document)).digest)).toEqual(storedDigests);
