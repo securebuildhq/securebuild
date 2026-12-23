@@ -1,0 +1,33 @@
+securebuild-api/lib/externalimage/credential-crypto.ts
+  s_d3c2f29626bd28::t_e973cabf185fa4 36-45
+securebuild-api/integration/api/v1/external-image/create.test.ts
+  s_d3c2f29626bd28::t_b22301bf512b89 80-81
+  s_d3c2f29626bd28::t_bcaabc71ffed0e 4,9,32-38,41-43,47-56,58-59,61-65,67-70,74-79
+  s_d3c2f29626bd28::t_d8fa414a75f518 39-40,44-46,57,60,66,71-73
+securebuild-api/lib/externalimage/rotate-credentials.ts
+  s_d3c2f29626bd28::t_0a916c09e34097 13
+  s_d3c2f29626bd28::t_ea3a340e652d77 1-12,19-24,26-28
+  s_d3c2f29626bd28::t_ba1e3abaa402b9 17
+  s_d3c2f29626bd28::t_d8fa414a75f518 14-16,18,25
+securebuild-api/integration/fixtures/environment.ts
+  s_d3c2f29626bd28::t_bcaabc71ffed0e 25
+securebuild-api/app/api/v1/external-image/credentials/route.ts
+  s_d3c2f29626bd28::t_ea3a340e652d77 1,4-8,12,14,16,19-21,23-24,26-27
+  s_d3c2f29626bd28::t_26ea7b39d9aeea 2-3,9-11,13,15,17-18,22,25,28-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "61ea63c48ce4bcd5fa914d1b43ce2a15ac9c7082",
+  "prompts": {},
+  "sessions": {
+    "s_d3c2f29626bd28": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a30a-1d99-7d20-9aaf-4473a63b9542",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": null
+    }
+  }
+}
