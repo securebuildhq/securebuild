@@ -36,8 +36,6 @@ export async function adoptStoredSBOMPlatformStatuses(
 export async function adoptTrackedSBOMPlatformStatuses(
   db: Queryable,
   teamId: string,
-  registry?: string,
-  imageName?: string,
 ): Promise<void> {
   const result = await db.query(
     `SELECT DISTINCT tag.digest
@@ -47,10 +45,8 @@ export async function adoptTrackedSBOMPlatformStatuses(
       AND tag.image_name = team.image_name
       AND tag.image_tag = team.image_tag
      WHERE team.team_id = $1
-       AND ($2::text IS NULL OR tag.registry = $2)
-       AND ($3::text IS NULL OR tag.image_name = $3)
        AND tag.digest IS NOT NULL`,
-    [teamId, registry ?? null, imageName ?? null],
+    [teamId],
   );
 
   await adoptStoredSBOMPlatformStatuses(

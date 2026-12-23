@@ -213,6 +213,39 @@ describe('POST/GET /api/v1/external-image', () => {
       ]);
     });
 
+    it('only adopts stored SBOMs for the submitted digest when no platforms can be queued', async () => {
+      // Both seeded tags have stored SBOMs but no per-platform status yet.
+      const staleDigest = 'sha256:stale1234567890123456789012345678901234567890123456789012345';
+      const digests = [env.existingDigest, staleDigest];
+      await env.dbPool.query(
+        `DELETE FROM external_image_sbom_platform_status WHERE digest = ANY($1)`,
+        [digests],
+      );
+
+      const previousDBURI = process.env.DB_URI;
+      try {
+        process.env.DB_URI = env.connectionString;
+        const { upsertExternalImage } = await import('@/lib/externalimage/externalimage');
+        await upsertExternalImage(
+          'test-registry.example.com', 'test-org/test-image', 'latest', env.existingDigest,
+          null, null, SEED_TEAM_ID, [], false,
+        );
+      } finally {
+        if (previousDBURI === undefined) delete process.env.DB_URI;
+        else process.env.DB_URI = previousDBURI;
+      }
+
+      const statuses = await env.dbPool.query(
+        `SELECT digest, arch, status FROM external_image_sbom_platform_status
+         WHERE digest = ANY($1) ORDER BY arch`,
+        [digests],
+      );
+      expect(statuses.rows).toEqual([
+        { digest: env.existingDigest, arch: 'aarch64', status: 'succeeded' },
+        { digest: env.existingDigest, arch: 'x86_64', status: 'succeeded' },
+      ]);
+    });
+
     it('adopts stored legacy SBOMs before building dashboard status', async () => {
       await env.dbPool.query(
         `INSERT INTO external_image_sbom

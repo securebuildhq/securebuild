@@ -27,7 +27,7 @@ export async function upsertExternalImage(
   architectures: ExternalImageArchitecture[],
   platformsResolved: boolean,
   digestMonitoringEnabled = true,
-): Promise<TrackedExternalImage> {
+): Promise<void> {
   try {
     const db = getDB(await getParam("DB_URI"))
 
@@ -77,8 +77,11 @@ export async function upsertExternalImage(
       console.warn(`initializeSBOMStatusPending failed for digest ${digest}:`, err)
     }
 
-    return getExternalImageForTeam(teamId, registry, imageName);
-
+    // Enqueueing SBOM work adopts stored statuses for this digest. When there
+    // are no supported platforms, no enqueue transaction will run.
+    if (architectures.length === 0) {
+      await adoptStoredSBOMPlatformStatuses(db, digest)
+    }
   } catch (err) {
     console.error(`upsertExternalImage error:`, err)
     throw new Error(`Failed to upsert external image: ${err instanceof Error ? err.message : 'Unknown error'}`)
@@ -519,97 +522,6 @@ export async function unlinkExternalImage(teamId: string, registry: string, imag
     await db.query(query, [teamId, registry, imageName])
   } catch (err) {
     console.error(`unlinkExternalImage error:`, err)
-    throw err;
-  }
-}
-
-export async function getExternalImageForTeam(teamId: string, registry: string, imageName: string): Promise<TrackedExternalImage> {
-  console.log(`getExternalImageForTeam: ${registry} ${imageName} ${teamId}`)
-  try {
-    const db = getDB(await getParam("DB_URI"))
-
-    await adoptTrackedSBOMPlatformStatuses(db, teamId, registry, imageName)
-
-    // Listing query that gets image info, all tags, and completion status by registry, imageName, and imageTag
-    // Also gets the SBOM status (priority: failed > generating > pending > succeeded) and scan status (priority: failed > running > queued > succeeded)
-    // Note: is_scan_complete requires status='succeeded' to prevent showing stale data during rescans
-    const query = `
-      SELECT DISTINCT
-        eteam.registry,
-        eteam.image_name,
-        eimg.created_at,
-        etag.image_tag,
-        etag.digest,
-        etag.created_at,
-        EXISTS(SELECT 1 FROM external_image_sbom esbom WHERE esbom.digest = etag.digest) as is_sbom_complete,
-        EXISTS(SELECT 1 FROM external_image_scan escan WHERE escan.digest = etag.digest AND escan.status = 'succeeded') as is_scan_complete,
-        COALESCE(
-          (SELECT status FROM external_image_sbom_platform_status s
-           WHERE s.digest = etag.digest AND s.arch = 'x86_64'),
-          (SELECT status FROM external_image_sbom_status legacy
-           WHERE legacy.digest = etag.digest),
-          CASE WHEN EXISTS(
-            SELECT 1 FROM external_image_sbom esbom
-            WHERE esbom.digest = etag.digest AND esbom.arch = 'x86_64'
-              AND esbom.is_in_object_store = true
-          ) THEN 'succeeded' END
-        ) as sbom_status,
-        (
-          SELECT CASE
-            WHEN EXISTS(SELECT 1 FROM external_image_scan escan WHERE escan.digest = etag.digest AND escan.status = 'failed') THEN 'failed'
-            WHEN EXISTS(SELECT 1 FROM external_image_scan escan WHERE escan.digest = etag.digest AND escan.status = 'running') THEN 'running'
-            WHEN EXISTS(SELECT 1 FROM external_image_scan escan WHERE escan.digest = etag.digest AND escan.status = 'queued') THEN 'queued'
-            WHEN EXISTS(SELECT 1 FROM external_image_scan escan WHERE escan.digest = etag.digest AND escan.status = 'succeeded') THEN 'succeeded'
-            ELSE NULL
-          END
-        ) as scan_status
-      FROM external_image_tag etag
-        INNER JOIN external_image_team eteam ON etag.registry = eteam.registry
-          AND etag.image_name = eteam.image_name
-          AND etag.image_tag = eteam.image_tag
-        INNER JOIN external_image eimg ON etag.registry = eimg.registry AND etag.image_name = eimg.image_name
-      WHERE etag.registry = $1 AND etag.image_name = $2 AND eteam.team_id = $3
-      ORDER BY etag.created_at DESC
-    `
-    const result = await db.query(query, [registry, imageName, teamId])
-
-    if (result.rows.length === 0) {
-      throw new Error(`External image not found for ${registry}/${imageName}`)
-    }
-
-    // Build the image object from the first row (all rows have same registry/image_name/created_at)
-    const firstRow = result.rows[0]
-    const image: TrackedExternalImage = {
-      registry: firstRow.registry,
-      imageName: firstRow.image_name,
-      imageTags: [],
-      createdAt: firstRow.created_at,
-      hasX8664: false,
-      hasArm64: false,
-      tagCompletionStatus: {}
-    }
-
-    // Process all rows to build tags and completion status
-    for (const row of result.rows) {
-      // Add tag if not already present
-      if (!image.imageTags.includes(row.image_tag)) {
-        image.imageTags.push(row.image_tag)
-      }
-
-      // Set completion status for this tag
-      image.tagCompletionStatus[row.image_tag] = {
-        digest: row.digest,
-        isSbomComplete: row.is_sbom_complete,
-        isScanComplete: row.is_scan_complete,
-        isSignatureComplete: false,
-        sbomStatus: row.sbom_status,
-        scanStatus: row.scan_status
-      }
-    }
-
-    return image
-  } catch (err) {
-    console.error(`getExternalImageForTeam error:`, err)
     throw err;
   }
 }
