@@ -1,0 +1,40 @@
+securebuild-api/lib/sbom/report.ts
+  s_fe707aeb54fd0f::t_d75fa47d8b249f 1-48
+securebuild-api/app/api/v1/external-image/sbom/route.ts
+  s_fe707aeb54fd0f::t_d75fa47d8b249f 1,5-6,147-149,153-155,175-176,178,180,188-194,215,230-235
+securebuild-api/lib/externalimage/externalimage-sbom.test.ts
+  s_fe707aeb54fd0f::t_d75fa47d8b249f 4-6,9,43,46-54,56-59
+securebuild-api/lib/externalimage/blobstore.ts
+  s_fe707aeb54fd0f::t_d75fa47d8b249f 79,81,85,91-97,122,125
+securebuild-api/lib/sbom/metrics.ts
+  s_fe707aeb54fd0f::t_d75fa47d8b249f 5,10,13,21,26,31,40,43
+securebuild-api/lib/externalimage/externalimage.ts
+  s_fe707aeb54fd0f::t_d75fa47d8b249f 261,273,294,296,876,878,880,1164-1166,1170,1193,1214-1217,1220,1222
+securebuild-api/app/api/v1/external-image/sbom/route.test.ts
+  s_fe707aeb54fd0f::t_d75fa47d8b249f 2,6,12-13,15-16,54-71,107,125,134,158,164-170,178,182,188,196,202,207,213,217,223,230,232,236,292,297,309,327,336,347
+  s_fe707aeb54fd0f::t_d249313d4ceb4a 9-11,239-249,251-282
+securebuild-api/lib/sbom/pool.ts
+  s_fe707aeb54fd0f::t_d75fa47d8b249f 16,22,25,41-48,52,56-79,88-89,99
+securebuild-api/lib/sbom/pool.test.ts
+  s_fe707aeb54fd0f::t_d75fa47d8b249f 28,40
+securebuild-api/lib/sbom/metrics.test.ts
+  s_fe707aeb54fd0f::t_d249313d4ceb4a 67-96,104,121
+securebuild-api/README.md
+  s_fe707aeb54fd0f::t_d249313d4ceb4a 17-24,30-32,34-36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cfcd6885468140b6ce335870952c496fd19b8bf4",
+  "prompts": {},
+  "sessions": {
+    "s_fe707aeb54fd0f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a36c-2622-7032-9295-9844279a085c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
