@@ -33,7 +33,7 @@ it('bounds concurrent reads of authorized stored SBOMs', async () => {
     peakInFlight = Math.max(peakInFlight, inFlight);
     await Promise.resolve();
     inFlight--;
-    return JSON.stringify({ digest });
+    return new TextEncoder().encode(JSON.stringify({ digest })).buffer;
   });
 
   const digests = [...storedDigests, pending, inaccessible];
@@ -43,7 +43,8 @@ it('bounds concurrent reads of authorized stored SBOMs', async () => {
   expect(peakInFlight).toBe(8);
   expect(jest.mocked(getSBOM).mock.calls).toEqual(storedDigests.map(digest => [digest, 'x86_64']));
   for (const digest of storedDigests) {
-    expect(result.get(digest)).toEqual(expect.objectContaining({ sbom: JSON.stringify({ digest }), hasAccess: true }));
+    expect(result.get(digest)?.hasAccess).toBe(true);
+    expect(new TextDecoder().decode(result.get(digest)?.sbom ?? undefined)).toBe(JSON.stringify({ digest }));
   }
   expect(result.get(pending)).toEqual(expect.objectContaining({ sbom: null, hasAccess: true }));
   expect(result.get(inaccessible)).toEqual(expect.objectContaining({ sbom: null, hasAccess: false }));

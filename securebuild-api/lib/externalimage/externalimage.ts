@@ -258,7 +258,7 @@ export async function getExternalImageCredentials(teamId: string, registry: stri
   }
 }
 
-export const getExternalImageSBOM = traceFunction('lib.externalimage.getExternalImageSBOM', async (digest: string, arch?: ExternalImageArchitecture): Promise<{ sbom: string, source: string } | null> => {
+export const getExternalImageSBOM = traceFunction('lib.externalimage.getExternalImageSBOM', async (digest: string, arch?: ExternalImageArchitecture): Promise<{ sbom: ArrayBuffer, source: string } | null> => {
   try {
     const db = getDB(await getParam("DB_URI"))
 
@@ -288,18 +288,13 @@ export const getExternalImageSBOM = traceFunction('lib.externalimage.getExternal
     }
 
     const row = result.rows[0]
-    let sbom = ''
-    if (row.sbom_status === 'succeeded' && row.is_in_object_store) {
-      try {
-        sbom = await getSBOM(digest, row.arch)
-      } catch (err) {
-        throw new Error(`getExternalImageSBOM: failed to fetch sbom blob for digest=${digest} arch=${row.arch}: ${err}`)
-      }
+    if (row.sbom_status !== 'succeeded' || !row.is_in_object_store) {
+      return null
     }
-
-    return {
-      sbom,
-      source: row.source,
+    try {
+      return { sbom: await getSBOM(digest, row.arch), source: row.source }
+    } catch (err) {
+      throw new Error(`getExternalImageSBOM: failed to fetch sbom blob for digest=${digest} arch=${row.arch}: ${err}`)
     }
   } catch (err) {
     console.error(`getExternalImageSBOM error:`, err)
@@ -498,7 +493,7 @@ export const getExternalImageSbom = traceFunction('lib.externalimage.getExternal
     }
 
     try {
-      return await getSBOM(digest, row.arch)
+      return new TextDecoder().decode(await getSBOM(digest, row.arch))
     } catch (err) {
       throw new Error(`getExternalImageSbom: failed to fetch sbom blob for digest=${digest} arch=${row.arch}: ${err}`)
     }
@@ -885,7 +880,7 @@ export interface BatchScanSummaryResult {
 export interface BatchSbomResult {
   digest: string;
   arch: ExternalImageArchitecture | null;
-  sbom: string | null;
+  sbom: ArrayBuffer | null;
   source: string | null;
   sbomCreatedAt: string | null;
   imageSizeBytes: number;
@@ -1240,7 +1235,7 @@ export const getBatchExternalSboms = traceFunction('lib.externalimage.getBatchEx
     for (let start = 0; start < result.rows.length; start += sbomReadConcurrency) {
       const batch = result.rows.slice(start, start + sbomReadConcurrency)
       const entries = await Promise.all(batch.map(async (row): Promise<BatchSbomResult> => {
-        let sbomContent: string | null = null
+        let sbomContent: ArrayBuffer | null = null
         if (row.sbom_status === 'succeeded' && row.is_in_object_store) {
           try {
             sbomContent = await getSBOM(row.digest, row.arch)
