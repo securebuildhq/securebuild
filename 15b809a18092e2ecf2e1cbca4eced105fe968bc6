@@ -1,0 +1,23 @@
+securebuild-api/README.md
+  s_fe707aeb54fd0f::t_98544db5295efe 12
+securebuild-api/lib/data/param.ts
+  s_fe707aeb54fd0f::t_cee9a1b1b6fbdd 67-69
+securebuild-api/lib/sbom/metrics.test.ts
+  s_fe707aeb54fd0f::t_4c3df194b1429b 14,18,28-29,80-88,92,98
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "15b809a18092e2ecf2e1cbca4eced105fe968bc6",
+  "prompts": {},
+  "sessions": {
+    "s_fe707aeb54fd0f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a36c-2622-7032-9295-9844279a085c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}

@@ -1,0 +1,59 @@
+securebuild-api/next.config.js
+  s_fe707aeb54fd0f::t_5e7f6402c5ae18 4-15
+securebuild-api/lib/externalimage/externalimage-sbom.test.ts
+  s_fe707aeb54fd0f::t_c0615a03420721 47
+  s_fe707aeb54fd0f::t_5e7f6402c5ae18 36,46
+securebuild-api/tsconfig.json
+  s_fe707aeb54fd0f::t_5e7f6402c5ae18 13
+securebuild-api/package.json
+  s_fe707aeb54fd0f::t_7a8f1b5ba87285 31
+securebuild-api/lib/sbom/merger.ts
+  s_fe707aeb54fd0f::t_5e7f6402c5ae18 1
+securebuild-api/lib/sbom/pool.test.ts
+  s_fe707aeb54fd0f::t_ab19e197ed505d 1-58,60-61
+  s_fe707aeb54fd0f::t_5cb1a8424e5d9e 59
+securebuild-api/lib/externalimage/externalimage.ts
+  s_fe707aeb54fd0f::t_5e7f6402c5ae18 261,292,496,883,1238
+  s_fe707aeb54fd0f::t_c0615a03420721 291,294-297
+securebuild-api/lib/sbom/merger.test.ts
+  s_fe707aeb54fd0f::t_5cb1a8424e5d9e 44-46,48-50,52
+  s_fe707aeb54fd0f::t_c0615a03420721 1,41-43,47,51,53-56
+  s_fe707aeb54fd0f::t_156e46bbf56a42 57-58
+securebuild-api/lib/externalimage/blobstore.ts
+  s_fe707aeb54fd0f::t_5e7f6402c5ae18 75-79,93,114,117
+  s_fe707aeb54fd0f::t_9ad44c5af6b210 91
+securebuild-api/app/api/v1/external-image/sbom/route.ts
+  s_fe707aeb54fd0f::t_c0615a03420721 102-113,153,202
+  s_fe707aeb54fd0f::t_a5588d4547e9aa 5-6,80,84,86-91,114,148,152,167,175,178,186-187,195,201,204-206,225
+securebuild-api/lib/sbom/pool.ts
+  s_fe707aeb54fd0f::t_5e7f6402c5ae18 1,3-10,12-16,18-40,45-50
+  s_fe707aeb54fd0f::t_9ad44c5af6b210 2,11,17,41-44
+securebuild-api/lib/sbom/worker.ts
+  s_fe707aeb54fd0f::t_5e7f6402c5ae18 1-36
+securebuild-api/integration/api/v1/external-image/scan.test.ts
+  s_fe707aeb54fd0f::t_5c8d3bcf318c65 483-492
+securebuild-api/app/api/v1/external-image/sbom/route.test.ts
+  s_fe707aeb54fd0f::t_2cc04a4061a38d 116-117,120-121
+  s_fe707aeb54fd0f::t_a5588d4547e9aa 4-5,44-47,50,92,99,128,130,154,160,193,218,243-252
+  s_fe707aeb54fd0f::t_c0615a03420721 229-242,253
+  s_fe707aeb54fd0f::t_7f52b1e16c58f0 118-119
+  s_fe707aeb54fd0f::t_eb659cc4ae2ba2 254
+securebuild-api/package-lock.json
+  s_fe707aeb54fd0f::t_be91be57b825d5 27,2854-3158,13899-13910
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d5251f853bc2096b54a941ec45b10041ca7f906c",
+  "prompts": {},
+  "sessions": {
+    "s_fe707aeb54fd0f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a36c-2622-7032-9295-9844279a085c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}

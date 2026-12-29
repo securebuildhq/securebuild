@@ -1,0 +1,40 @@
+securebuild-api/app/api/v1/external-image/sbom/route.ts
+  s_fe707aeb54fd0f::t_db9accc0f7c680 1,5-6,105-110,152-154,158-160,180-181,183,185,193-199,220,235-240
+securebuild-api/lib/sbom/report.test.ts
+  s_fe707aeb54fd0f::t_8d972964ace5b5 103-112
+  s_fe707aeb54fd0f::t_c5c6c957883aa3 1-102
+securebuild-api/lib/externalimage/externalimage-sbom.test.ts
+  s_fe707aeb54fd0f::t_cc774ef02453dd 4-6,9,43,46-50,52-56
+securebuild-api/lib/sbom/worker.ts
+  s_fe707aeb54fd0f::t_04b04f4d54626c 24,27,30
+securebuild-api/lib/externalimage/blobstore.ts
+  s_fe707aeb54fd0f::t_9d8d9ce60d2d43 79,81,85,91-97,122,125
+securebuild-api/lib/sbom/merger.ts
+  s_fe707aeb54fd0f::t_8d972964ace5b5 177,185,187,201,277,298,323,325,337,345,353,452,454,457,463,474
+  s_fe707aeb54fd0f::t_04b04f4d54626c 155-176,178-184,186,188-200,202-206,222-235,237,252,254,329
+securebuild-api/lib/sbom/report.ts
+  s_fe707aeb54fd0f::t_9d8d9ce60d2d43 1-53,55-61,67-93
+  s_fe707aeb54fd0f::t_8d972964ace5b5 54,62-66
+securebuild-api/app/api/v1/external-image/sbom/route.test.ts
+  s_fe707aeb54fd0f::t_cc774ef02453dd 2,6,9-10,12-13,19,52-69,105,123,132,156,161-194,196-202,210,214,220,228,234,239,245,249,255,262,264,268,272,288,293,305,323,332,343
+securebuild-api/lib/sbom/merger.test.ts
+  s_fe707aeb54fd0f::t_c5c6c957883aa3 59-104
+securebuild-api/lib/externalimage/externalimage.ts
+  s_fe707aeb54fd0f::t_9d8d9ce60d2d43 261,273,294,296,876,878,880,1164-1166,1170,1193,1214-1217,1220,1222
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "892832441cf0725dbd18f331d51a6b91671788a2",
+  "prompts": {},
+  "sessions": {
+    "s_fe707aeb54fd0f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a36c-2622-7032-9295-9844279a085c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Mikhail Swift <mikhail@replicated.com>"
+    }
+  }
+}
