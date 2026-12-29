@@ -48,13 +48,15 @@ export async function createConnection(team: string, host: string, pair: Registr
       INSERT INTO external_image_team
         (team_id,registry,image_name,image_tag,connection_id,created_at,next_check_digest_at,digest_monitoring_enabled)
       SELECT DISTINCT ON (t.image_name,t.image_tag)
-        t.team_id,t.registry,t.image_name,t.image_tag,$4::uuid,t.created_at,tag.next_check_digest_at,true
+        t.team_id,t.registry,t.image_name,t.image_tag,$4::uuid,t.created_at,
+        COALESCE(t.next_check_digest_at,tag.next_check_digest_at),true
       FROM external_image_team t
       LEFT JOIN external_image_tag tag USING (registry,image_name,image_tag)
       WHERE t.team_id=$1 AND t.registry=$2 AND (t.image_name || ':' || t.image_tag)=ANY($3::text[])
         AND t.digest_monitoring_enabled AND (t.connection_id<>$5 OR EXISTS (
           SELECT 1 FROM external_image_credential c
           WHERE c.team_id=t.team_id AND c.registry=t.registry AND c.image_name=t.image_name))
+      ORDER BY t.image_name,t.image_tag,t.connection_id ASC
       ON CONFLICT DO NOTHING`, args);
     // Retire only the old tag registration. Queued SBOM jobs without a
     // connection ID still read external_image_credential until they finish.

@@ -104,6 +104,29 @@ func DecryptExternalRegistryPassword(ctx context.Context, password string) (stri
 	return "", fmt.Errorf("failed to decrypt password with primary key (%v) and base64-encoded fallback: %w", err, fallbackErr)
 }
 
+// ReencryptExternalRegistryPassword lets the Go backfill read passwords encrypted
+// with either the encoded or decoded secret and write them the same way as
+// encryptPassword in the TypeScript API (credential-crypto.ts).
+func ReencryptExternalRegistryPassword(ctx context.Context, password string) (string, error) {
+	clear, err := DecryptExternalRegistryPassword(ctx, password)
+	if err != nil {
+		return "", err
+	}
+	if clear == "" {
+		return "", fmt.Errorf("empty registry password")
+	}
+	key := sha256.Sum256([]byte(param.GetParam(ctx).ExternalRegistryEncryptionSecret))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(gcm.Seal(nil, nil, []byte(clear), nil)), nil
+}
+
 func decryptExternalRegistryPasswordWithSecret(iv, encryptedData []byte, secret string) (string, error) {
 	// Create a 32-byte key from the secret using SHA-256.
 	hash := sha256.Sum256([]byte(secret))

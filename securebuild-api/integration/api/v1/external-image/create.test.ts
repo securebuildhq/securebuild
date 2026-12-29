@@ -48,6 +48,9 @@ describe('POST/GET /api/v1/external-image', () => {
         VALUES ($1,$2,'adopted','v1',NOW()), ($1,$2,'adopted','v2',NOW())`, [SEED_TEAM_ID,registry]);
       // An old builder still registers this repo without a connection ID during rollout.
       expect((await register()).status).toBe(201);
+      const deadline = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      await env.dbPool.query(`UPDATE external_image_team SET next_check_digest_at=$3
+        WHERE team_id=$1 AND registry=$2 AND image_name='test-image' AND image_tag='latest'`, [SEED_TEAM_ID, registry, deadline]);
       const repoCredentials = () => env.dbPool.query(
         'SELECT username FROM external_image_credential WHERE team_id=$1 AND registry=$2 AND image_name=$3',
         [SEED_TEAM_ID,registry,'test-image']);
@@ -84,9 +87,10 @@ describe('POST/GET /api/v1/external-image', () => {
       const maps = await env.dbPool.query('SELECT registry,image_name,image_tag FROM external_image_team WHERE connection_id=ANY($1::uuid[])', [[first,second]]);
       expect(maps.rows.map(row => row.image_name).sort()).toEqual(['adopted','adopted','test-image','test-image']);
       expect(maps.rows.filter(row => row.image_name==='adopted').map(row => row.image_tag)).toEqual(['v1','v1']);
-      const registrations = await env.dbPool.query(`SELECT connection_id FROM external_image_team
+      const registrations = await env.dbPool.query(`SELECT connection_id,next_check_digest_at FROM external_image_team
         WHERE team_id=$1 AND registry=$2 AND image_name='test-image' AND image_tag='latest'`, [SEED_TEAM_ID,registry]);
       expect(registrations.rows.map(row => row.connection_id).sort()).toEqual([first,second].sort());
+      expect(registrations.rows.map(row => row.next_check_digest_at)).toEqual([deadline, deadline]);
       const activeJobs = `channel='external_image_sbom' AND payload->>'team_id'=$1
         AND payload->>'registry'=$2 AND payload->>'image_name'='test-image' AND completed_at IS NULL`;
       const queued = () => env.dbPool.query(`SELECT payload->>'connection_id' AS id FROM work_queue WHERE ${activeJobs}`, [SEED_TEAM_ID, registry]);
