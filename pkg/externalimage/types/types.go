@@ -3,12 +3,13 @@ package types
 import "time"
 
 type ExternalImage struct {
-	TeamID    string
-	Digest    string
-	Registry  string
-	ImageName string
-	Tags      []string
-	CreatedAt time.Time
+	TeamID       string
+	ConnectionID string
+	Digest       string
+	Registry     string
+	ImageName    string
+	Tags         []string
+	CreatedAt    time.Time
 }
 
 type ExternalImageSBOM struct {

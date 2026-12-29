@@ -1,4 +1,5 @@
 import { upsertExternalImage } from '@/lib/externalimage/externalimage'
+import { MissingConnection, readConnection, validID } from '@/lib/externalimage/connections'
 import { getImageDescriptor, InvalidRegistryCredentialsError, isTypedRegistryCredentials, parseImageRef, parseRegistryCredentials } from '@/lib/externalimage/registry'
 import { enqueueExternalImageSBOMWork } from '@/lib/utils/queue'
 import { NextRequest, NextResponse } from 'next/server'
@@ -41,9 +42,13 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
 
     const { image_url } = body
-    const credentials = parseRegistryCredentials(body.credentials)
-
     const parsed = parseImageRef(image_url)
+    if (body.connection_id !== undefined && !validID(body.connection_id)) {
+      return NextResponse.json({ error: 'Invalid connection_id' }, { status: 400 })
+    }
+    const credentials = body.connection_id
+      ? await readConnection(teamId, parsed.registry, body.connection_id)
+      : parseRegistryCredentials(body.credentials)
     console.log("parsed", parsed)
 
     const descriptor = await getImageDescriptor(parsed, credentials)
@@ -67,6 +72,7 @@ export async function POST(request: NextRequest) {
       // Typed credentials are intentionally scoped to this pull. Do not
       // schedule a future digest check that would require reusing them.
       !typedCredentials,
+      body.connection_id,
     )
 
     if (!descriptor.platformsResolved) {
@@ -83,6 +89,7 @@ export async function POST(request: NextRequest) {
       team_id: teamId,
       registry: parsed.registry,
       image_name: parsed.repository,
+      connection_id: body.connection_id,
     }, digest, descriptor.architectures, typedCredentials ? {
       teamId,
       registry: parsed.registry,
@@ -108,6 +115,7 @@ export async function POST(request: NextRequest) {
       }
     )
   } catch (error) {
+    if (error instanceof MissingConnection) return NextResponse.json({ error: 'Connection not found' }, { status: 404 })
     if (error instanceof InvalidRegistryCredentialsError) {
       return NextResponse.json(
         { error: error.message },

@@ -12,6 +12,7 @@ import {
   adoptTrackedSBOMPlatformStatuses,
 } from './sbom-status';
 import { decryptPassword, encryptPassword } from './credential-crypto';
+import { lockConnection, noConnection, MissingConnection } from './connections';
 
 export { decryptPassword, encryptPassword } from './credential-crypto';
 
@@ -27,6 +28,7 @@ export async function upsertExternalImage(
   architectures: ExternalImageArchitecture[],
   platformsResolved: boolean,
   digestMonitoringEnabled = true,
+  connectionId?: string,
 ): Promise<void> {
   try {
     const db = getDB(await getParam("DB_URI"))
@@ -40,19 +42,25 @@ export async function upsertExternalImage(
       const queryTag = `insert into external_image_tag (registry, image_name, image_tag, created_at, last_submitted_at, digest, next_check_digest_at, next_scan_at) values ($1, $2, $3, $4, $4, $5, $6, $7) on conflict (registry, image_name, image_tag) do update set digest = $5, next_check_digest_at = $6, next_scan_at = $7, last_submitted_at = $4`
       await client.query(queryTag, [registry, imageName, imageTag, new Date(), digest, inFourHours, inFourHours])
 
-      if (username && password) {
-        let encryptedPassword: string | null = null;
-        if (password) {
-          encryptedPassword = await encryptPassword(password);
-        }
-
-        const query = `insert into external_image_credential (registry, image_name, username, password, created_at, team_id) values ($1, $2, $3, $4, $5, $6) on conflict (registry, image_name, team_id) do update set username = $3, password = $4`
-        await client.query(query, [registry, imageName, username, encryptedPassword, new Date(), teamId])
+      if (connectionId) {
+        await lockConnection(client, teamId, registry, connectionId);
+      } else if (username && password) {
+        await client.query(
+          `INSERT INTO external_image_credential (registry, image_name, username, password, created_at, team_id)
+           VALUES ($1, $2, $3, $4, NOW(), $5)
+           ON CONFLICT (registry, image_name, team_id) DO UPDATE SET username = $3, password = $4`,
+          [registry, imageName, username, await encryptPassword(password), teamId]);
       }
 
-      // During rollout all writers use the default connection_id until the old primary key is removed.
-      const teamQuery = `insert into external_image_team (team_id, registry, image_name, image_tag, created_at, digest_monitoring_enabled) values ($1, $2, $3, $4, $5, $6) on conflict (team_id, registry, image_name, image_tag, connection_id) do update set digest_monitoring_enabled = $6`
-      await client.query(teamQuery, [teamId, registry, imageName, imageTag, new Date(), digestMonitoringEnabled])
+      const teamQuery = `
+        INSERT INTO external_image_team (team_id, registry, image_name, image_tag, created_at,
+          digest_monitoring_enabled, connection_id, next_check_digest_at)
+        VALUES ($1, $2, $3, $4, NOW(), $5, $6, $7)
+        ON CONFLICT (team_id, registry, image_name, image_tag, connection_id)
+        DO UPDATE SET digest_monitoring_enabled = EXCLUDED.digest_monitoring_enabled,
+                      next_check_digest_at = EXCLUDED.next_check_digest_at`
+      await client.query(teamQuery, [teamId, registry, imageName, imageTag, digestMonitoringEnabled,
+        connectionId ?? noConnection, inFourHours])
 
       if (platformsResolved) {
         // Platform inventory records what registry descriptor discovery proved,
@@ -84,6 +92,7 @@ export async function upsertExternalImage(
       await adoptStoredSBOMPlatformStatuses(db, digest)
     }
   } catch (err) {
+    if (err instanceof MissingConnection) throw err;
     console.error(`upsertExternalImage error:`, err)
     throw new Error(`Failed to upsert external image: ${err instanceof Error ? err.message : 'Unknown error'}`)
   }
@@ -93,7 +102,7 @@ export async function listExternalImageTags(teamId: string, registry: string, im
   try {
     const db = getDB(await getParam("DB_URI"))
 
-    const query = `select image_tag from external_image_team where team_id = $1 and image_name = $2 and registry = $3`
+    const query = `select distinct image_tag from external_image_team where team_id = $1 and image_name = $2 and registry = $3`
     const result = await db.query(query, [teamId, imageName, registry])
 
     return result.rows.map((row) => row.image_tag)
@@ -243,7 +252,6 @@ export async function getExternalImageCredentials(teamId: string, registry: stri
     SELECT username, password
     FROM external_image_credential
     WHERE team_id = $1 AND registry = $2 AND image_name = $3
-    LIMIT 1
   `
   const result = await db.query(query, [teamId, registry, imageName])
 

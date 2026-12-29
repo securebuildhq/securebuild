@@ -5,6 +5,7 @@ type ExternalImageScanPayload struct {
 }
 
 type ExternalImageSbomPayload struct {
+	ConnectionID         string `json:"connection_id,omitempty"`
 	Digest               string `json:"digest"`
 	Arch                 string `json:"arch,omitempty"`
 	TeamID               string `json:"team_id,omitempty"`

@@ -1,10 +1,12 @@
 import * as path from 'path';
 import {
   SEED_TEAM_ID,
+  TEST_ENCRYPTION_SECRET,
   setupTestEnvironment,
   TestEnvironment,
 } from '../../../fixtures/environment';
 import { HttpClient } from '../../../fixtures/http-client';
+import { decryptPassword } from '@/lib/externalimage/credential-crypto';
 
 /**
  * Integration tests for POST/GET /api/v1/external-image (the "create" path).
@@ -25,6 +27,134 @@ describe('POST/GET /api/v1/external-image', () => {
 
   afterAll(async () => {
     await env.teardown();
+  });
+
+  it('rotates independent connections and migrates existing repository credentials', async () => {
+    const registry = env.createImage.split('/')[0];
+    const credentials = { username: 'reader', password: 'synthetic' };
+    const fresh = { username: 'reader', password: 'updated' };
+    const request = (method: string, suffix: string, body?: unknown, token = env.token) => fetch(env.baseUrl+'/api/v1/external-image/connections'+suffix, {
+      method, headers: { Authorization: 'Bearer '+token, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const register = (connection_id?: string) => env.client.post('/api/v1/external-image', {image_url: env.createImage,credentials,connection_id});
+    const originalSecret = process.env.EXTERNAL_REGISTRY_ENCRYPTION_SECRET;
+    process.env.EXTERNAL_REGISTRY_ENCRYPTION_SECRET = TEST_ENCRYPTION_SECRET;
+    try {
+      await env.dbPool.query(
+        `INSERT INTO external_image_credential (team_id,registry,image_name,username,password,created_at)
+         VALUES ($1,$2,'adopted','old','legacy',NOW()), ($1,$2,'ambiguous','old','legacy',NOW()),
+                ('other-team',$2,'adopted','other','legacy',NOW())`, [SEED_TEAM_ID, registry]);
+      await env.dbPool.query(`INSERT INTO external_image_team (team_id,registry,image_name,image_tag,created_at)
+        VALUES ($1,$2,'adopted','v1',NOW()), ($1,$2,'adopted','v2',NOW())`, [SEED_TEAM_ID,registry]);
+      // An old builder still registers this repo without a connection ID during rollout.
+      expect((await register()).status).toBe(201);
+      const repoCredentials = () => env.dbPool.query(
+        'SELECT username FROM external_image_credential WHERE team_id=$1 AND registry=$2 AND image_name=$3',
+        [SEED_TEAM_ID,registry,'test-image']);
+      expect((await repoCredentials()).rows).toEqual([{username: credentials.username}]);
+      expect((await env.dbPool.query('SELECT 1 FROM external_image_registry_connection WHERE team_id=$1 AND registry=$2', [SEED_TEAM_ID,registry])).rowCount).toBe(0);
+      const body = {registry, credentials, images: ['adopted:v1','test-image:latest','never-tracked:v1']};
+      const unknown = '00000000-0000-4000-8000-000000000100';
+      const foreign = '00000000-0000-4000-8000-000000000101';
+      await env.dbPool.query(`INSERT INTO external_image_registry_connection
+        (connection_id,team_id,registry,username,password) VALUES ($1,'other-team',$2,'other','untouched')`, [foreign,registry]);
+      expect((await request('POST','',{...body,connection_id:unknown})).status).toBe(404);
+      expect((await request('POST','',{...body,connection_id:foreign})).status).toBe(404);
+      expect((await env.dbPool.query('SELECT 1 FROM external_image_registry_connection WHERE connection_id=$1', [unknown])).rowCount).toBe(0);
+      expect((await env.dbPool.query('SELECT 1 FROM external_image_team WHERE connection_id=$1', [foreign])).rowCount).toBe(0);
+      expect((await request('POST','',body,'invalid')).status).toBe(401);
+      const create = {registry, credentials};
+      expect((await request('POST', '', { registry })).status).toBe(400);
+      const [created, shared] = await Promise.all([request('POST','',create), request('POST','',create)]);
+      expect(created.status).toBe(201);
+      expect(shared.status).toBe(201);
+      const {connection_id: first} = await created.json();
+      const {connection_id: second} = await shared.json();
+      for (const pullCredentials of [
+        { type: 'basic', ...credentials },
+        { type: 'ecr_authorization_token', username: 'AWS', password: 'temporary', expires_at: new Date(Date.now() + 3600000).toISOString() },
+      ]) {
+        expect((await request('POST', '', { registry, credentials: pullCredentials })).status).toBe(400);
+        expect((await request('PATCH', '/' + second, { credentials: pullCredentials })).status).toBe(400);
+      }
+      expect(first).not.toBe(second);
+      const adoptions = await Promise.all([first,second].map(connection_id =>
+        request('POST','',{registry, images: body.images, connection_id})));
+      expect(adoptions.map(response => response.status)).toEqual([201,201]);
+      const maps = await env.dbPool.query('SELECT registry,image_name,image_tag FROM external_image_team WHERE connection_id=ANY($1::uuid[])', [[first,second]]);
+      expect(maps.rows.map(row => row.image_name).sort()).toEqual(['adopted','adopted','test-image','test-image']);
+      expect(maps.rows.filter(row => row.image_name==='adopted').map(row => row.image_tag)).toEqual(['v1','v1']);
+      const registrations = await env.dbPool.query(`SELECT connection_id FROM external_image_team
+        WHERE team_id=$1 AND registry=$2 AND image_name='test-image' AND image_tag='latest'`, [SEED_TEAM_ID,registry]);
+      expect(registrations.rows.map(row => row.connection_id).sort()).toEqual([first,second].sort());
+      const activeJobs = `channel='external_image_sbom' AND payload->>'team_id'=$1
+        AND payload->>'registry'=$2 AND payload->>'image_name'='test-image' AND completed_at IS NULL`;
+      const queued = () => env.dbPool.query(`SELECT payload->>'connection_id' AS id FROM work_queue WHERE ${activeJobs}`, [SEED_TEAM_ID, registry]);
+      const legacy = await queued();
+      expect(legacy.rows.length).toBeGreaterThan(0);
+      for (const row of legacy.rows) expect(row.id).toBeNull();
+      const retained = await env.dbPool.query(`SELECT username,password FROM external_image_credential
+        WHERE team_id=$1 AND registry=$2 AND image_name='test-image'`, [SEED_TEAM_ID,registry]);
+      expect(retained.rows).toHaveLength(1);
+      expect(retained.rows[0].username).toBe(credentials.username);
+      expect(await decryptPassword(retained.rows[0].password)).toBe(credentials.password);
+      for (const id of [first, second]) {
+        // An active job for the same digest and architecture would suppress the new enqueue.
+        await env.dbPool.query(`DELETE FROM work_queue WHERE ${activeJobs}`, [SEED_TEAM_ID, registry]);
+        expect((await register(id)).status).toBe(201);
+        const jobs = await queued();
+        expect(jobs.rows).toHaveLength(legacy.rows.length);
+        for (const row of jobs.rows) expect(row.id).toBe(id);
+      }
+      expect((await request('PATCH','/'+first,{credentials:fresh})).status).toBe(204);
+      expect((await request('POST','',{...body,connection_id:first})).status).toBe(201);
+      const pairs = await env.dbPool.query('SELECT connection_id,password FROM external_image_registry_connection WHERE connection_id=ANY($1::uuid[])', [[first,second]]);
+      for (const row of pairs.rows) expect(await decryptPassword(row.password)).toBe(row.connection_id===first ? fresh.password : credentials.password);
+      expect((await request('DELETE','/'+first)).status).toBe(204);
+      expect((await request('POST','',{...body,connection_id:first})).status).toBe(404);
+      expect((await register(first)).status).toBe(404);
+      expect((await request('PATCH','/'+first,{credentials})).status).toBe(404);
+      const remaining = await env.dbPool.query('SELECT DISTINCT connection_id FROM external_image_team WHERE connection_id=ANY($1::uuid[])', [[first,second]]);
+      expect(remaining.rows).toEqual([{connection_id:second}]);
+      expect((await request('DELETE','/'+second)).status).toBe(204);
+      expect((await env.dbPool.query("SELECT team_id,image_name FROM external_image_credential WHERE image_name IN ('adopted','ambiguous') ORDER BY image_name,team_id")).rows).toEqual([
+        ...['other-team', SEED_TEAM_ID].sort().map(team_id => ({team_id,image_name:'adopted'})),
+        {team_id:SEED_TEAM_ID,image_name:'ambiguous'},
+      ]);
+      expect((await register()).status).toBe(201);
+      expect((await register()).status).toBe(201);
+      expect((await repoCredentials()).rows).toEqual([{username: credentials.username}]);
+    } finally {
+      if (originalSecret === undefined) delete process.env.EXTERNAL_REGISTRY_ENCRYPTION_SECRET;
+      else process.env.EXTERNAL_REGISTRY_ENCRYPTION_SECRET = originalSecret;
+    }
+  });
+
+  it('adopts only the selected registry port for a host-scoped connection', async () => {
+    const host = 'private.example.test';
+    const selected = host + ':5000';
+    const sibling = host + ':5001';
+    const foreign = 'other.example.test:5000';
+    const repo = 'org/port-test';
+    const credentials = {username: 'reader', password: 'synthetic'};
+    const url = '/api/v1/external-image/connections';
+    const created = await env.client.post(url, {registry: host, credentials});
+    expect(created.status).toBe(201);
+    const {connection_id} = created.data as {connection_id: string};
+    const registries = [selected, sibling, foreign, host];
+    await env.dbPool.query(`INSERT INTO external_image_credential
+      (team_id,registry,image_name,username,password,created_at)
+      SELECT $1, unnest($2::text[]),$3,'old','fixture',NOW()`, [SEED_TEAM_ID,registries,repo]);
+
+    await env.dbPool.query(`INSERT INTO external_image_team (team_id,registry,image_name,image_tag,created_at)
+      SELECT $1,unnest($2::text[]),$3,'v1',NOW()`, [SEED_TEAM_ID,registries,repo]);
+    const adopt = (registry: string) => env.client.post(url, {connection_id, registry, credentials, images: [repo+':v1']});
+    expect((await adopt(foreign)).status).toBe(404);
+    expect((await adopt(selected)).status).toBe(201);
+    const mapped = await env.dbPool.query('SELECT registry FROM external_image_team WHERE connection_id=$1 AND image_name=$2', [connection_id,repo]);
+    expect(mapped.rows).toEqual([{registry: selected}]);
+    const legacy = await env.dbPool.query('SELECT registry FROM external_image_credential WHERE team_id=$1 AND image_name=$2', [SEED_TEAM_ID,repo]);
+    expect(legacy.rows.map(row => row.registry).sort()).toEqual([...registries].sort());
   });
 
   describe('Phase 1 — Create', () => {
