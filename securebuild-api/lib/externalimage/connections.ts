@@ -20,15 +20,18 @@ export class MissingConnection extends Error {}
 
 async function database() { return getDB(await getParam('DB_URI')); }
 
+// Strip the port only from the requested host. A stored host without a port
+// matches any port, while a stored host with a port requires an exact match.
+const connectionMatch = `connection_id=$1 AND team_id=$2
+  AND (registry=$3 OR registry=regexp_replace($3, ':[0-9]+$', ''))`;
+
 export async function createConnection(team: string, host: string, pair: RegistryPair | undefined, images: string[], existingId?: string) {
   return withTransaction(await database(), async client => {
     const id = existingId ?? randomUUID();
     if (existingId) {
       // Adopting repos must never recreate a deleted connection or overwrite a rotated token.
       const existing = await client.query(
-        `SELECT 1 FROM external_image_registry_connection WHERE connection_id=$1 AND team_id=$2
-         AND (registry=$3 OR registry=regexp_replace($3, ':[0-9]+$', ''))
-         FOR UPDATE`,
+        `SELECT 1 FROM external_image_registry_connection WHERE ${connectionMatch} FOR UPDATE`,
         [id, team, host]);
       if (!existing.rowCount) throw new MissingConnection();
     } else {
@@ -85,15 +88,16 @@ export async function deleteConnection(team: string, id: string) {
 
 export async function readConnection(team: string, host: string, id: string) {
   const db = await database();
-  const result = await db.query(`SELECT username,password FROM external_image_registry_connection
-    WHERE team_id=$1 AND (registry=$2 OR registry=regexp_replace($2, ':[0-9]+$', '')) AND connection_id=$3`,
-    [team, host, id]);
+  const result = await db.query(
+    `SELECT username,password FROM external_image_registry_connection WHERE ${connectionMatch}`,
+    [id, team, host]);
   if (!result.rowCount) throw new MissingConnection();
   return {username: result.rows[0].username as string, password: await decryptPassword(result.rows[0].password)};
 }
 
 export async function lockConnection(client: PoolClient, team: string, host: string, id: string) {
-  const locked = await client.query(`SELECT 1 FROM external_image_registry_connection WHERE connection_id=$1
-    AND team_id=$2 AND (registry=$3 OR registry=regexp_replace($3, ':[0-9]+$', '')) FOR SHARE`, [id,team,host]);
+  const locked = await client.query(
+    `SELECT 1 FROM external_image_registry_connection WHERE ${connectionMatch} FOR SHARE`,
+    [id, team, host]);
   if (!locked.rowCount) throw new MissingConnection();
 }
