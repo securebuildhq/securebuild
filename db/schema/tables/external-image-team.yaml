@@ -8,6 +8,11 @@ schema:
     - image_name
     - image_tag
     columns:
+    - name: connection_id
+      type: uuid
+      default: "00000000-0000-0000-0000-000000000000"
+      constraints:
+        notNull: true
     - name: team_id
       type: text
       constraints:
@@ -31,3 +36,12 @@ schema:
       default: "true"
       constraints:
         notNull: true
+    indexes:
+    - name: external_image_team_connection_idx
+      columns:
+      - team_id
+      - registry
+      - image_name
+      - image_tag
+      - connection_id
+      isUnique: true
