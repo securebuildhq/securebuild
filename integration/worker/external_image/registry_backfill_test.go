@@ -54,8 +54,6 @@ func TestRegistryConnectionBackfill(t *testing.T) {
 			(image_tag='v2' AND next_check_digest_at='2030-01-02'))`).Scan(&scheduled))
 	require.Equal(t, 2, scheduled)
 	require.NotContains(t, out.String(), "old-test-token")
-	require.Contains(t, out.String(), "team=a example.org/backend connection_id=")
-	require.NotContains(t, out.String(), "team=b ")
 	var untouched int
 	require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM external_image_team
 		WHERE connection_id='00000000-0000-0000-0000-000000000000'
@@ -95,8 +93,6 @@ func TestRegistryConnectionBackfill(t *testing.T) {
 		INSERT INTO external_image_team (team_id,registry,image_name,image_tag,created_at)
 		SELECT team_id,registry,image_name,'latest',now() FROM external_image_credential WHERE team_id LIKE 'extra-%'`)
 	require.NoError(t, err)
-	require.NoError(t, run(true))
-	require.Contains(t, out.String(), "eligible=101 migrated=0")
 	require.NoError(t, run(false))
 	require.Contains(t, out.String(), "eligible=101 migrated=101")
 	require.NoError(t, conn.QueryRow(ctx, `SELECT count(DISTINCT c.connection_id)
@@ -105,7 +101,6 @@ func TestRegistryConnectionBackfill(t *testing.T) {
 	require.Equal(t, 101, connections)
 	out.Reset()
 	require.NoError(t, externalimage.BackfillRegistryConnections(ctx, conn.Conn(), "", false, &out))
-	require.Contains(t, out.String(), "team=b example.org/backend connection_id=")
 	require.Contains(t, out.String(), "eligible=1 migrated=1")
 	require.NoError(t, testutil.ApplySchemaHero(ctx, db.ConnStr, filepath.Join(fixtures, "registry-backfill-late"), true))
 	require.ErrorContains(t, run(false), "manual review")

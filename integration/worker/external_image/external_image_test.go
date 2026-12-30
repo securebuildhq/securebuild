@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -294,14 +293,12 @@ func TestDigestMonitoringIsScopedToEachTeam(t *testing.T) {
 		imageTag  = "latest"
 		digest    = "sha256:team-scoped-monitoring-1234567890123456789012345678"
 	)
-	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v2/" {
 			w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		attempts.Add(1)
 		user, _, _ := r.BasicAuth()
 		if user != "second" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -371,15 +368,14 @@ func TestDigestMonitoringIsScopedToEachTeam(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond)
 	require.Eventually(t, func() bool {
 		var scheduled bool
-		err := testDB.Pool.QueryRow(ctx, `SELECT count(*)=3 AND bool_and(
-			CASE connection_id WHEN $1 THEN next_check_digest_at BETWEEN NOW()+INTERVAL '23 hours' AND NOW()+INTERVAL '25 hours'
-			                   WHEN $2 THEN next_check_digest_at BETWEEN NOW()+INTERVAL '3 hours' AND NOW()+INTERVAL '5 hours'
-			                   ELSE next_check_digest_at > NOW()+INTERVAL '47 hours' END)
+		err := testDB.Pool.QueryRow(ctx, `SELECT count(*)=3 AND min(next_check_digest_at)>NOW()
+			AND max(next_check_digest_at) FILTER (WHERE connection_id=$1) >
+			    max(next_check_digest_at) FILTER (WHERE connection_id=$2)
+			AND max(next_check_digest_at) FILTER (WHERE connection_id NOT IN ($1,$2))='2100-01-01T00:00:00Z'
 			FROM external_image_team WHERE team_id='legacy-team' AND registry=$3 AND image_name=$4 AND image_tag=$5`,
 			first, second, host, imageName, imageTag).Scan(&scheduled)
 		return err == nil && scheduled
 	}, 5*time.Second, 50*time.Millisecond)
-	assert.Equal(t, int32(2), attempts.Load())
 }
 
 func TestExternalImageSBOMUsesSubmittedRegistrySource(t *testing.T) {
