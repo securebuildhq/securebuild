@@ -1,0 +1,29 @@
+securebuild-api/integration/api/v1/external-image/seed-data/external-image-credential.yaml
+  s_d3c2f29626bd28::t_850493189980b8 1-17
+securebuild-api/app/api/v1/external-image/route.ts
+  s_d3c2f29626bd28::t_cab6280540f179 2,49-58,60,66,69,81,98,116
+securebuild-api/lib/externalimage/connections.ts
+  s_d3c2f29626bd28::t_d42e5f8c38e78b 24-39,41-42
+securebuild-api/integration/api/v1/external-image/create.test.ts
+  s_d3c2f29626bd28::t_fea75edd0d5c5d 468,470-471,493,512,530-532,545
+  s_d3c2f29626bd28::t_b2c188b8639847 32-38,40-81,85-107,114-124,126-131,335
+  s_d3c2f29626bd28::t_e63a990c0a36b4 479-481,484-486,547-551,554-556,558
+securebuild-api/lib/externalimage/externalimage.ts
+  s_d3c2f29626bd28::t_3f7bbfc8952160 14-15,29-31,35-36,42-55,67,82,99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "131fd79ef17b8355be205690749f2ac955372c26",
+  "prompts": {},
+  "sessions": {
+    "s_d3c2f29626bd28": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a30a-1d99-7d20-9aaf-4473a63b9542",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Noah Campbell <noah.edward.campbell@gmail.com>"
+    }
+  }
+}
