@@ -33,23 +33,8 @@ func TestRegistryConnectionBackfill(t *testing.T) {
 	conn, err := db.Pool.Acquire(ctx)
 	require.NoError(t, err)
 	defer conn.Release()
-	// TypeScript fixtures for the same password using the current and legacy keys.
-	_, err = conn.Exec(ctx, `
-		INSERT INTO external_image_credential (team_id,registry,image_name,username,password,created_at)
-		SELECT team,'example.org',repo,'reader',
-			CASE WHEN repo='backend' THEN 'l4INUhyzpOjX6UEPyPT+bubbBWAMSXmGw8YwOtus6EFnJ5ME9kwxwqMa'
-			ELSE '3EYEbS8W35LzGU4z6fnE4q5KFVRzi+MerMomwoM6ZCMfkigyh1tdMGhW' END,now()
-		FROM (VALUES ('a','backend'),('a','frontend'),('b','backend')) AS c(team,repo);
-		INSERT INTO external_image_team (team_id,registry,image_name,image_tag,created_at)
-		SELECT team_id,registry,image_name,tag,now() FROM external_image_credential CROSS JOIN (VALUES ('v1'),('v2')) AS tags(tag);
-		INSERT INTO external_image_tag (registry,image_name,image_tag,digest,created_at,next_check_digest_at,next_scan_at)
-		SELECT registry,image_name,image_tag,'digest',now(),'2030-01-01',now()
-		FROM external_image_team WHERE team_id='a' AND image_name='backend';
-		UPDATE external_image_team SET next_check_digest_at='2030-01-02'
-		WHERE team_id='a' AND image_name='backend' AND image_tag='v2';
-		INSERT INTO external_image_team (team_id,registry,image_name,image_tag,created_at)
-		VALUES ('a','example.org','public','latest',now())`)
-	require.NoError(t, err)
+	fixtures := filepath.Join(root, "integration", "worker", "external_image", "testdata")
+	require.NoError(t, testutil.ApplySchemaHero(ctx, db.ConnStr, filepath.Join(fixtures, "registry-backfill"), true))
 	var out bytes.Buffer
 	run := func(dry bool) error {
 		out.Reset()
@@ -122,9 +107,7 @@ func TestRegistryConnectionBackfill(t *testing.T) {
 	require.NoError(t, externalimage.BackfillRegistryConnections(ctx, conn.Conn(), "", false, &out))
 	require.Contains(t, out.String(), "team=b example.org/backend connection_id=")
 	require.Contains(t, out.String(), "eligible=1 migrated=1")
-	_, err = conn.Exec(ctx, `INSERT INTO external_image_team (team_id,registry,image_name,image_tag,created_at)
-		VALUES ('a','example.org','backend','late',now())`)
-	require.NoError(t, err)
+	require.NoError(t, testutil.ApplySchemaHero(ctx, db.ConnStr, filepath.Join(fixtures, "registry-backfill-late"), true))
 	require.ErrorContains(t, run(false), "manual review")
 	require.Contains(t, out.String(), "migrated=0 skipped=1")
 }

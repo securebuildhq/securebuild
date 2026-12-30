@@ -311,23 +311,9 @@ func TestDigestMonitoringIsScopedToEachTeam(t *testing.T) {
 		_, _ = io.WriteString(w, `{"schemaVersion":2,"manifests":[{"platform":{"os":"linux","architecture":"amd64"}}]}`)
 	}))
 	defer server.Close()
-	registry := strings.TrimPrefix(server.URL, "http://")
-	_, err = testDB.Pool.Exec(ctx, `
-		INSERT INTO external_image_tag
-			(registry, image_name, image_tag, created_at, last_submitted_at, digest,
-			 next_check_digest_at, next_scan_at)
-		VALUES ($1, $2, $3, NOW(), NOW(), $4, NOW() - INTERVAL '1 hour', NOW())
-	`, registry, imageName, imageTag, digest)
-	require.NoError(t, err)
-
-	_, err = testDB.Pool.Exec(ctx, `
-		INSERT INTO external_image_team
-			(team_id, registry, image_name, image_tag, created_at, digest_monitoring_enabled)
-		VALUES
-			('legacy-team', $1, $2, $3, NOW(), true),
-			('typed-team', $1, $2, $3, NOW(), false)
-	`, registry, imageName, imageTag)
-	require.NoError(t, err)
+	const registry = "registry.example.com"
+	fixtures := filepath.Join(projectRoot, "integration", "worker", "external_image", "testdata")
+	require.NoError(t, testutil.ApplySchemaHero(ctx, testDB.ConnStr, filepath.Join(fixtures, "digest-monitoring"), true))
 
 	images, err := externalimage.ListExternalImagesNeedDigestCheck(ctx)
 	require.NoError(t, err)
@@ -343,20 +329,8 @@ func TestDigestMonitoringIsScopedToEachTeam(t *testing.T) {
 	require.NoError(t, err)
 	const first = "00000000-0000-4000-8000-000000000001"
 	const second = "00000000-0000-4000-8000-000000000002"
-	const third = "00000000-0000-4000-8000-000000000003"
-	const encrypted = "2r8ZJs6DuKo1gtNwNl5HEOhAlrTfOZUsQ+pt2kmsJuk22Dy7MMAP5ZOk"
 	param.GetParam(ctx).ExternalRegistryEncryptionSecret = "test-encryption-secret-32bytes!!"
-	for username, id := range map[string]string{"first": first, "second": second, "third": third} {
-		_, err = testDB.Pool.Exec(ctx, `INSERT INTO external_image_registry_connection
-			(connection_id,team_id,registry,username,password) VALUES ($1,'legacy-team',$2,$3,$4)`,
-			id, registry, username, encrypted)
-		require.NoError(t, err)
-		_, err = testDB.Pool.Exec(ctx, `INSERT INTO external_image_team
-			(connection_id,team_id,registry,image_name,image_tag,created_at,next_check_digest_at)
-			VALUES ($1,'legacy-team',$2,$3,$4,NOW(),CASE WHEN $5 THEN NOW()+INTERVAL '2 days' ELSE NOW()-INTERVAL '1 hour' END)`,
-			id, registry, imageName, imageTag, id == third)
-		require.NoError(t, err)
-	}
+	require.NoError(t, testutil.ApplySchemaHero(ctx, testDB.ConnStr, filepath.Join(fixtures, "digest-connections"), true))
 	images, err = externalimage.ListExternalImagesNeedDigestCheck(ctx)
 	require.NoError(t, err)
 	require.Len(t, images, 2)
@@ -375,14 +349,17 @@ func TestDigestMonitoringIsScopedToEachTeam(t *testing.T) {
 	assert.Empty(t, password)
 
 	// An older client can still submit credentials for its own unpinned job.
-	_, err = testDB.Pool.Exec(ctx, `INSERT INTO external_image_credential
-		(team_id, registry, image_name, username, password, created_at)
-		VALUES ('legacy-team',$1,$2,'legacy',$3,NOW())`, registry, imageName, encrypted)
-	require.NoError(t, err)
+	require.NoError(t, testutil.ApplySchemaHero(ctx, testDB.ConnStr, filepath.Join(fixtures, "digest-legacy"), true))
 	username, _, err = externalimage.GetConnectionCredentials(ctx, "legacy-team", registry, imageName, "")
 	require.NoError(t, err)
 	assert.Equal(t, "legacy", username)
 
+	// Point the seeded registrations at the test server's dynamically assigned port.
+	host := strings.TrimPrefix(server.URL, "http://")
+	for _, table := range []string{"external_image_tag", "external_image_team", "external_image_registry_connection", "external_image_credential"} {
+		_, err = testDB.Pool.Exec(ctx, "UPDATE "+table+" SET registry=$1 WHERE registry=$2", host, registry)
+		require.NoError(t, err)
+	}
 	monitorCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go externalimage.StartMonitor(monitorCtx)
@@ -399,7 +376,7 @@ func TestDigestMonitoringIsScopedToEachTeam(t *testing.T) {
 			                   WHEN $2 THEN next_check_digest_at BETWEEN NOW()+INTERVAL '3 hours' AND NOW()+INTERVAL '5 hours'
 			                   ELSE next_check_digest_at > NOW()+INTERVAL '47 hours' END)
 			FROM external_image_team WHERE team_id='legacy-team' AND registry=$3 AND image_name=$4 AND image_tag=$5`,
-			first, second, registry, imageName, imageTag).Scan(&scheduled)
+			first, second, host, imageName, imageTag).Scan(&scheduled)
 		return err == nil && scheduled
 	}, 5*time.Second, 50*time.Millisecond)
 	assert.Equal(t, int32(2), attempts.Load())
