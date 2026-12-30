@@ -134,7 +134,24 @@ describe('POST/GET /api/v1/external-image', () => {
     }
   });
 
-  it('adopts only the selected registry port for a host-scoped connection', async () => {
+  it('explains which connection field needs correcting', async () => {
+    const registry = 'private.example.test';
+    const credentials = {username: 'reader', password: 'synthetic'};
+    for (const [body, field] of [
+      [[], 'JSON object'],
+      [{registry: ' '}, 'registry'],
+      [{registry, connection_id: 'invalid'}, 'connection_id'],
+      [{registry}, 'credentials'],
+      [{registry, credentials: {username: 'reader'}}, 'password'],
+      [{registry, credentials, images: ['missing-tag']}, 'repository:tag'],
+    ] as const) {
+      const response = await env.client.post('/api/v1/external-image/connections', body);
+      expect(response.status).toBe(400);
+      expect((response.data as {error: string}).error).toContain(field);
+    }
+  });
+
+  it('requires an exact registry match including the port', async () => {
     const host = 'private.example.test';
     const selected = host + ':5000';
     const sibling = host + ':5001';
@@ -142,7 +159,7 @@ describe('POST/GET /api/v1/external-image', () => {
     const repo = 'org/port-test';
     const credentials = {username: 'reader', password: 'synthetic'};
     const url = '/api/v1/external-image/connections';
-    const created = await env.client.post(url, {registry: host, credentials});
+    const created = await env.client.post(url, {registry: selected, credentials});
     expect(created.status).toBe(201);
     const {connection_id} = created.data as {connection_id: string};
     const registries = [selected, sibling, foreign, host];
@@ -153,6 +170,12 @@ describe('POST/GET /api/v1/external-image', () => {
     await env.dbPool.query(`INSERT INTO external_image_team (team_id,registry,image_name,image_tag,created_at)
       SELECT $1,unnest($2::text[]),$3,'v1',NOW()`, [SEED_TEAM_ID,registries,repo]);
     const adopt = (registry: string) => env.client.post(url, {connection_id, registry, credentials, images: [repo+':v1']});
+    const portless = await env.client.post(url, {registry: host, credentials});
+    expect(portless.status).toBe(201);
+    const portlessID = (portless.data as {connection_id: string}).connection_id;
+    expect((await env.client.post(url, {connection_id: portlessID, registry: selected, images: [repo+':v1']})).status).toBe(404);
+    expect((await adopt(host)).status).toBe(404);
+    expect((await adopt(sibling)).status).toBe(404);
     expect((await adopt(foreign)).status).toBe(404);
     expect((await adopt(selected)).status).toBe(201);
     const mapped = await env.dbPool.query('SELECT registry FROM external_image_team WHERE connection_id=$1 AND image_name=$2', [connection_id,repo]);

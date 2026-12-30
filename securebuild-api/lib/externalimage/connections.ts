@@ -20,10 +20,7 @@ export class MissingConnection extends Error {}
 
 async function database() { return getDB(await getParam('DB_URI')); }
 
-// Strip the port only from the requested host. A stored host without a port
-// matches any port, while a stored host with a port requires an exact match.
-const connectionMatch = `connection_id=$1 AND team_id=$2
-  AND (registry=$3 OR registry=regexp_replace($3, ':[0-9]+$', ''))`;
+const connectionMatch = 'connection_id=$1 AND team_id=$2 AND registry=$3';
 
 export async function createConnection(team: string, host: string, pair: RegistryPair | undefined, images: string[], existingId?: string) {
   return withTransaction(await database(), async client => {

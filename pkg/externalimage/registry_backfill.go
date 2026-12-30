@@ -61,6 +61,8 @@ func BackfillRegistryConnections(ctx context.Context, db *pgx.Conn, excludeTeam 
 				skipped++
 				continue
 			}
+			// Older passwords were encrypted using the base64-encoded secret.
+			// Re-encrypt them with the decoded secret so the API can read them.
 			password, err := image.ReencryptExternalRegistryPassword(ctx, c.password)
 			if err != nil || c.username == "" {
 				fmt.Fprintf(out, "manual review team=%s %s/%s has unusable credentials\n", team, host, repo)
