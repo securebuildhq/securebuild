@@ -13,6 +13,7 @@ securebuild-api/lib/externalimage/externalimage.ts
   s_d3c2f29626bd28::t_d2f0d0fab0bce4 15,46,55-63
   s_d3c2f29626bd28::t_8f91c016a917ec 45,47-52
   h_c3dbbb111e98c8 31,95
+  s_d3c2f29626bd28::t_62870bcde22ff3 896
 securebuild-api/integration/api/v1/external-image/create.test.ts
   s_d3c2f29626bd28::t_567166791aa8e2 67,82
   s_d3c2f29626bd28::t_8f91c016a917ec 51-52,54-55,126
