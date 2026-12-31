@@ -1,0 +1,34 @@
+database: securebuild
+name: external_image_tag
+seedData:
+  rows:
+    - columns:
+        - column: registry
+          value: {str: "example.org"}
+        - column: image_name
+          value: {str: "backend"}
+        - column: image_tag
+          value: {str: "v1"}
+        - column: digest
+          value: {str: "digest"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: next_check_digest_at
+          value: {str: "2030-01-01T00:00:00Z"}
+        - column: next_scan_at
+          value: {str: "2025-01-01T00:00:00Z"}
+    - columns:
+        - column: registry
+          value: {str: "example.org"}
+        - column: image_name
+          value: {str: "backend"}
+        - column: image_tag
+          value: {str: "v2"}
+        - column: digest
+          value: {str: "digest"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: next_check_digest_at
+          value: {str: "2030-01-01T00:00:00Z"}
+        - column: next_scan_at
+          value: {str: "2025-01-01T00:00:00Z"}

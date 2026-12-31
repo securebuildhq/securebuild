@@ -40,10 +40,10 @@ type SBOMResult struct {
 }
 
 func FetchSBOM(ctx context.Context, teamID string, registry string, imageName string, digest string) (results []SBOMResult, err error) {
-	return FetchSBOMWithPullCredential(ctx, teamID, "", registry, imageName, digest)
+	return FetchSBOMWithPullCredential(ctx, teamID, "", "", registry, imageName, digest)
 }
 
-func FetchSBOMWithPullCredential(ctx context.Context, teamID, credentialID, registry, imageName, digest string) (results []SBOMResult, err error) {
+func FetchSBOMWithPullCredential(ctx context.Context, teamID, credentialID, connectionID, registry, imageName, digest string) (results []SBOMResult, err error) {
 	span, ctx := telemetry.StartSpan(ctx, "sbom.FetchSBOM")
 	defer func() {
 		if err != nil {
@@ -66,7 +66,7 @@ func FetchSBOMWithPullCredential(ctx context.Context, teamID, credentialID, regi
 		auth = &authn.Basic{Username: credential.Username, Password: credential.Password}
 		logger.Info("using job-scoped external image credentials")
 	} else {
-		username, password, credentialErr := externalimage.GetExternalImageCredentials(ctx, teamID, registry, imageName)
+		username, password, credentialErr := externalimage.GetConnectionCredentials(ctx, teamID, registry, imageName, connectionID)
 		if credentialErr != nil {
 			return nil, fmt.Errorf("failed to get external image credentials: %w", credentialErr)
 		}

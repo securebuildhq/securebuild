@@ -1,0 +1,37 @@
+database: securebuild
+name: external_image_registry_connection
+seedData:
+  rows:
+    - columns:
+        - column: connection_id
+          value: {str: "00000000-0000-4000-8000-000000000001"}
+        - column: team_id
+          value: {str: "legacy-team"}
+        - column: registry
+          value: {str: "registry.example.com"}
+        - column: username
+          value: {str: "first"}
+        - column: password
+          value: {str: "2r8ZJs6DuKo1gtNwNl5HEOhAlrTfOZUsQ+pt2kmsJuk22Dy7MMAP5ZOk"}
+    - columns:
+        - column: connection_id
+          value: {str: "00000000-0000-4000-8000-000000000002"}
+        - column: team_id
+          value: {str: "legacy-team"}
+        - column: registry
+          value: {str: "registry.example.com"}
+        - column: username
+          value: {str: "second"}
+        - column: password
+          value: {str: "2r8ZJs6DuKo1gtNwNl5HEOhAlrTfOZUsQ+pt2kmsJuk22Dy7MMAP5ZOk"}
+    - columns:
+        - column: connection_id
+          value: {str: "00000000-0000-4000-8000-000000000003"}
+        - column: team_id
+          value: {str: "legacy-team"}
+        - column: registry
+          value: {str: "registry.example.com"}
+        - column: username
+          value: {str: "third"}
+        - column: password
+          value: {str: "2r8ZJs6DuKo1gtNwNl5HEOhAlrTfOZUsQ+pt2kmsJuk22Dy7MMAP5ZOk"}
