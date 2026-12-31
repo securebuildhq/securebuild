@@ -1,0 +1,71 @@
+cmd/cli/backfill-registry-connections.go
+  s_d3c2f29626bd28::t_fe8f93412f0bd1 1-61
+cmd/cli/backfill-registry-connections_test.go
+  s_d3c2f29626bd28::t_847d7894029d68 1-14
+cmd/cli/root.go
+  s_d3c2f29626bd28::t_9030f396eb9a34 28
+db/schema/tables/external-image-registry-connection.yaml
+  s_d3c2f29626bd28::t_91a2485d7771c5 1-27
+db/schema/tables/external-image-team.yaml
+  s_d3c2f29626bd28::t_23b9aa4167dc5b 10,12,18-19
+integration/worker/external_image/external_image_test.go
+  s_d3c2f29626bd28::t_791bd69b8ce686 11-12,14,296-313,323-378
+integration/worker/external_image/registry_backfill_test.go
+  s_d3c2f29626bd28::t_e1f8daab06509d 1-146
+integration/worker/external_image/testdata/digest-connections/external-image-registry-connection.yaml
+  s_d3c2f29626bd28::t_9b055869dd8b81 1-37
+integration/worker/external_image/testdata/digest-connections/external-image-team.yaml
+  s_d3c2f29626bd28::t_c319fa17cc29d8 1-49
+integration/worker/external_image/testdata/digest-legacy/external-image-credential.yaml
+  s_d3c2f29626bd28::t_6a9f1cdda3a247 1-17
+integration/worker/external_image/testdata/digest-monitoring/external-image-tag.yaml
+  s_d3c2f29626bd28::t_9c6a63778ffa31 1-21
+integration/worker/external_image/testdata/digest-monitoring/external-image-team.yaml
+  s_d3c2f29626bd28::t_f8743a9a416a66 1-28
+integration/worker/external_image/testdata/registry-backfill-late/external-image-team.yaml
+  s_d3c2f29626bd28::t_e6f6deea76d6d8 1-15
+integration/worker/external_image/testdata/registry-backfill/external-image-credential.yaml
+  s_d3c2f29626bd28::t_1e502c3a3b515b 1-44
+integration/worker/external_image/testdata/registry-backfill/external-image-tag.yaml
+  s_d3c2f29626bd28::t_7fb9282b83b82f 1-34
+integration/worker/external_image/testdata/registry-backfill/external-image-team.yaml
+  s_d3c2f29626bd28::t_b8b1c5d4096add 1-83
+pkg/externalimage/externalimage.go
+  s_d3c2f29626bd28::t_1812a2d27f5a44 901-902,909-910,923,927,933-939,1011,1015-1020,1023,1027-1032,1035-1041,1044,1046-1047
+pkg/externalimage/monitor.go
+  s_d3c2f29626bd28::t_e14da59a187188 52,60,82,127,135,166
+pkg/externalimage/registry_backfill.go
+  s_d3c2f29626bd28::t_fc07e360c0a03a 1-170
+pkg/externalimage/types/types.go
+  s_d3c2f29626bd28::t_dd082fbe6bf071 6-12
+pkg/image/external.go
+  s_d3c2f29626bd28::t_8dfb6d8f443a1e 107-127
+pkg/listener/external-image-sbom-builder.go
+  s_d3c2f29626bd28::t_8876593b3ad185 59,83,110,116,169,281,293
+pkg/listener/external-image-sbom.go
+  s_d3c2f29626bd28::t_e02121bd0e53df 53,58,87,308
+pkg/listener/types/types.go
+  s_d3c2f29626bd28::t_c3609f146eeb58 8
+pkg/listener/update-external-image-sbom-status.go
+  s_d3c2f29626bd28::t_31074607e1dc26 125,601,626,634
+pkg/sbom/sbom.go
+  s_d3c2f29626bd28::t_b0ff35461a56a5 43,46,69
+pkg/sbom/sbom_download_capacity.go
+  s_d3c2f29626bd28::t_51b4a786206043 47,60,342
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fbe16233ee2748e1e3ac2d70b30d0bbc7cb20fd6",
+  "prompts": {},
+  "sessions": {
+    "s_d3c2f29626bd28": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a30a-1d99-7d20-9aaf-4473a63b9542",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Noah Campbell <noah.edward.campbell@gmail.com>"
+    }
+  }
+}
