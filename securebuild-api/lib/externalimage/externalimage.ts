@@ -50,7 +50,8 @@ export async function upsertExternalImage(
         await client.query(query, [registry, imageName, username, encryptedPassword, new Date(), teamId])
       }
 
-      const teamQuery = `insert into external_image_team (team_id, registry, image_name, image_tag, created_at, digest_monitoring_enabled) values ($1, $2, $3, $4, $5, $6) on conflict (team_id, registry, image_name, image_tag) do update set digest_monitoring_enabled = $6`
+      // During rollout all writers use the default connection_id until the old primary key is removed.
+      const teamQuery = `insert into external_image_team (team_id, registry, image_name, image_tag, created_at, digest_monitoring_enabled) values ($1, $2, $3, $4, $5, $6) on conflict (team_id, registry, image_name, image_tag, connection_id) do update set digest_monitoring_enabled = $6`
       await client.query(teamQuery, [teamId, registry, imageName, imageTag, new Date(), digestMonitoringEnabled])
 
       if (platformsResolved) {
