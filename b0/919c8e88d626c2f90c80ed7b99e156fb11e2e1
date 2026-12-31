@@ -1,0 +1,32 @@
+securebuild-api/app/api/v1/external-image/route.ts
+  s_d3c2f29626bd28::t_cab6280540f179 2,49-58,60,66,69,81,98,116
+integration/worker/external_image/external_image_test.go
+  s_d3c2f29626bd28::t_975fe4e9e3c381 371-374
+securebuild-api/lib/externalimage/externalimage.ts
+  s_d3c2f29626bd28::t_3f7bbfc8952160 14-15,29-31,35-36,42-55,67,82,99
+securebuild-api/lib/externalimage/connections.ts
+  s_d3c2f29626bd28::t_d42e5f8c38e78b 24-39,41-42
+securebuild-api/integration/api/v1/external-image/seed-data/external-image-credential.yaml
+  s_d3c2f29626bd28::t_850493189980b8 1-17
+securebuild-api/integration/api/v1/external-image/create.test.ts
+  s_d3c2f29626bd28::t_b2c188b8639847 32-38,40-81,85-107,114-123,126-130,334
+  s_d3c2f29626bd28::t_e63a990c0a36b4 478-480,483-485,546-550,553-555,557
+  s_d3c2f29626bd28::t_975fe4e9e3c381 125
+  s_d3c2f29626bd28::t_fea75edd0d5c5d 467,469-470,492,511,529-531,544
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b0919c8e88d626c2f90c80ed7b99e156fb11e2e1",
+  "prompts": {},
+  "sessions": {
+    "s_d3c2f29626bd28": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a30a-1d99-7d20-9aaf-4473a63b9542",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": null
+    }
+  }
+}

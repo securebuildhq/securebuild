@@ -1,0 +1,46 @@
+pkg/externalimage/registry_backfill.go
+  s_d3c2f29626bd28::t_bfd9feb189bca0 1-9,11-14,22,24-27,30-33,35,38,40-41,43-47,49-57,59,61-63,65,67-71,73-85,91-107,109-110,112-119
+  s_d3c2f29626bd28::t_159d27e7c03e00 10,18-19
+  s_d3c2f29626bd28::t_10c0f1c6ba3a07 15,20-21,23,28-29,34,36-37,39,42,48,58,60,66,72,108,111
+  s_d3c2f29626bd28::t_84fd22059bf84e 16-17,64
+  s_d3c2f29626bd28::t_968e199f8a6ca7 86-90
+cmd/cli/root.go
+  s_d3c2f29626bd28::t_1e15d0f77cdb50 28
+securebuild-api/lib/externalimage/connections.ts
+  s_d3c2f29626bd28::t_d7d654a5d41082 51-52,59
+cmd/cli/backfill-registry-connections.go
+  s_d3c2f29626bd28::t_10c0f1c6ba3a07 18,22-23,26-28,54,57
+  s_d3c2f29626bd28::t_b0720ca1302b47 20,30-32,43-44,59
+  s_d3c2f29626bd28::t_1e15d0f77cdb50 1-17,19,21,24-25,29,33-42,45-53,55-56,58,60-61
+securebuild-api/integration/api/v1/external-image/create.test.ts
+  s_d3c2f29626bd28::t_9093fc536cba73 51-53,90,93
+pkg/image/external.go
+  s_d3c2f29626bd28::t_cecf56c827be8b 107-109
+  s_d3c2f29626bd28::t_84fd22059bf84e 110-111,118
+  s_d3c2f29626bd28::t_1e15d0f77cdb50 112-117,119-129
+integration/worker/external_image/registry_backfill_test.go
+  s_d3c2f29626bd28::t_968e199f8a6ca7 45-49,62-70
+  s_d3c2f29626bd28::t_3eb2af3f198596 71,74-78
+  s_d3c2f29626bd28::t_058ab81bb1cc54 56,72-73,105-124
+  s_d3c2f29626bd28::t_ae7ce4d8ca939d 1-4,9-27,33-35,37-38,42-44,50-55,57-61,79-81,83,85-89,125-130
+  s_d3c2f29626bd28::t_9093fc536cba73 5-8,31-32,90-96
+  s_d3c2f29626bd28::t_848fe7d43dd51e 28-30,36,39-41,82,84,97-104
+cmd/cli/backfill-registry-connections_test.go
+  s_d3c2f29626bd28::t_6e60fef3548d18 1-14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "67ae7ca5f0f5aa0291f0f5dc3adb7d6cff7c77ff",
+  "prompts": {},
+  "sessions": {
+    "s_d3c2f29626bd28": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a30a-1d99-7d20-9aaf-4473a63b9542",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": null
+    }
+  }
+}
