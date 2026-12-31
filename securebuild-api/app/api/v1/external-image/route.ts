@@ -1,4 +1,5 @@
 import { upsertExternalImage } from '@/lib/externalimage/externalimage'
+import { isPair, MissingConnection, readConnection, validID } from '@/lib/externalimage/connections'
 import { getImageDescriptor, InvalidRegistryCredentialsError, isTypedRegistryCredentials, parseImageRef, parseRegistryCredentials } from '@/lib/externalimage/registry'
 import { enqueueExternalImageSBOMWork } from '@/lib/utils/queue'
 import { NextRequest, NextResponse } from 'next/server'
@@ -41,32 +42,43 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
 
     const { image_url } = body
-    const credentials = parseRegistryCredentials(body.credentials)
-
     const parsed = parseImageRef(image_url)
-    console.log("parsed", parsed)
+    if (body.connection_id !== undefined && !validID(body.connection_id)) {
+      return NextResponse.json({ error: 'Invalid connection_id' }, { status: 400 })
+    }
+    const supplied = parseRegistryCredentials(body.credentials)
+    const typedCredentials = isTypedRegistryCredentials(supplied) ? supplied : undefined
+    if (body.connection_id && typedCredentials) {
+      return NextResponse.json({ error: 'Omit connection_id when using typed credentials' }, { status: 400 })
+    }
+    const pair = isPair(supplied) ? supplied : undefined
+    if (supplied && !typedCredentials && !pair) {
+      return NextResponse.json({ error: 'Provide both username and password' }, { status: 400 })
+    }
+    const credentials = body.connection_id && !pair
+      ? await readConnection(teamId, parsed.registry, body.connection_id)
+      : supplied
 
     const descriptor = await getImageDescriptor(parsed, credentials)
     const { digest } = descriptor
 
-    const typedCredentials = isTypedRegistryCredentials(credentials) ? credentials : undefined
     console.info('External image credential contract', {
-      contract: typedCredentials ? 'typed' : credentials ? 'legacy' : 'anonymous',
+      contract: typedCredentials ? 'typed' : credentials ? 'connection' : 'anonymous',
       credential_type: typedCredentials?.type,
     })
-    await upsertExternalImage(
+    const connectionId = await upsertExternalImage(
       parsed.registry,
       parsed.repository,
       parsed.tag,
       digest,
-      typedCredentials ? null : credentials?.username ?? null,
-      typedCredentials ? null : credentials?.password ?? null,
       teamId,
       descriptor.architectures,
       descriptor.platformsResolved,
       // Typed credentials are intentionally scoped to this pull. Do not
       // schedule a future digest check that would require reusing them.
       !typedCredentials,
+      body.connection_id,
+      pair,
     )
 
     if (!descriptor.platformsResolved) {
@@ -83,6 +95,7 @@ export async function POST(request: NextRequest) {
       team_id: teamId,
       registry: parsed.registry,
       image_name: parsed.repository,
+      connection_id: connectionId,
     }, digest, descriptor.architectures, typedCredentials ? {
       teamId,
       registry: parsed.registry,
@@ -100,6 +113,7 @@ export async function POST(request: NextRequest) {
         status: 201,
         digest: digest,
         image_url: image_url,
+        connection_id: connectionId,
         enqueued: enqueueResult.enqueuedArchitectures.length > 0,
         deduplicated: enqueueResult.deduplicatedArchitectures.length > 0,
       },
@@ -108,6 +122,7 @@ export async function POST(request: NextRequest) {
       }
     )
   } catch (error) {
+    if (error instanceof MissingConnection) return NextResponse.json({ error: 'Connection not found' }, { status: 404 })
     if (error instanceof InvalidRegistryCredentialsError) {
       return NextResponse.json(
         { error: error.message },

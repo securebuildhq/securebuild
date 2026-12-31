@@ -11,7 +11,8 @@ import {
   adoptStoredSBOMPlatformStatuses,
   adoptTrackedSBOMPlatformStatuses,
 } from './sbom-status';
-import { decryptPassword, encryptPassword } from './credential-crypto';
+import { decryptPassword } from './credential-crypto';
+import { registerConnection, noConnection, MissingConnection, type RegistryPair } from './connections';
 
 export { decryptPassword, encryptPassword } from './credential-crypto';
 
@@ -21,38 +22,49 @@ export async function upsertExternalImage(
   imageName: string,
   imageTag: string,
   digest: string,
-  username: string | null,
-  password: string | null,
   teamId: string,
   architectures: ExternalImageArchitecture[],
   platformsResolved: boolean,
   digestMonitoringEnabled = true,
-): Promise<void> {
+  requestedId?: string,
+  credentials?: RegistryPair,
+): Promise<string | undefined> {
   try {
     const db = getDB(await getParam("DB_URI"))
 
-    await withTransaction(db, async (client) => {
+    const connectionId = await withTransaction(db, async (client) => {
+      const id = await registerConnection(client, teamId, registry, requestedId, credentials)
       const inFourHours = new Date(Date.now() + 1000 * 60 * 60 * 4)
       const query = `insert into external_image (registry, image_name, created_at) values ($1, $2, $3) on conflict (registry, image_name) do nothing`
 
       await client.query(query, [registry, imageName, new Date()])
 
+      // Retire only this tag's legacy registration. Pending jobs still need the old credential.
+      let nextCheck = inFourHours
+      if (id) {
+        const legacy = await client.query(`
+          DELETE FROM external_image_team t USING external_image_credential c, external_image_tag tag
+          WHERE t.team_id=$1 AND t.registry=$2 AND t.image_name=$3 AND t.image_tag=$4
+            AND t.connection_id=$5 AND t.digest_monitoring_enabled
+            AND (c.team_id,c.registry,c.image_name) = (t.team_id,t.registry,t.image_name)
+            AND (tag.registry,tag.image_name,tag.image_tag) = (t.registry,t.image_name,t.image_tag)
+          RETURNING COALESCE(t.next_check_digest_at, tag.next_check_digest_at) AS deadline`,
+          [teamId, registry, imageName, imageTag, noConnection])
+        nextCheck = legacy.rows[0]?.deadline ?? inFourHours
+      }
+
       const queryTag = `insert into external_image_tag (registry, image_name, image_tag, created_at, last_submitted_at, digest, next_check_digest_at, next_scan_at) values ($1, $2, $3, $4, $4, $5, $6, $7) on conflict (registry, image_name, image_tag) do update set digest = $5, next_check_digest_at = $6, next_scan_at = $7, last_submitted_at = $4`
       await client.query(queryTag, [registry, imageName, imageTag, new Date(), digest, inFourHours, inFourHours])
 
-      if (username && password) {
-        let encryptedPassword: string | null = null;
-        if (password) {
-          encryptedPassword = await encryptPassword(password);
-        }
-
-        const query = `insert into external_image_credential (registry, image_name, username, password, created_at, team_id) values ($1, $2, $3, $4, $5, $6) on conflict (registry, image_name, team_id) do update set username = $3, password = $4`
-        await client.query(query, [registry, imageName, username, encryptedPassword, new Date(), teamId])
-      }
-
-      // During rollout all writers use the default connection_id until the old primary key is removed.
-      const teamQuery = `insert into external_image_team (team_id, registry, image_name, image_tag, created_at, digest_monitoring_enabled) values ($1, $2, $3, $4, $5, $6) on conflict (team_id, registry, image_name, image_tag, connection_id) do update set digest_monitoring_enabled = $6`
-      await client.query(teamQuery, [teamId, registry, imageName, imageTag, new Date(), digestMonitoringEnabled])
+      const teamQuery = `
+        INSERT INTO external_image_team (team_id, registry, image_name, image_tag, created_at,
+          digest_monitoring_enabled, connection_id, next_check_digest_at)
+        VALUES ($1, $2, $3, $4, NOW(), $5, $6, $7)
+        ON CONFLICT (team_id, registry, image_name, image_tag, connection_id)
+        DO UPDATE SET digest_monitoring_enabled = EXCLUDED.digest_monitoring_enabled,
+                      next_check_digest_at = EXCLUDED.next_check_digest_at`
+      await client.query(teamQuery, [teamId, registry, imageName, imageTag, digestMonitoringEnabled,
+        id ?? noConnection, nextCheck])
 
       if (platformsResolved) {
         // Platform inventory records what registry descriptor discovery proved,
@@ -67,6 +79,7 @@ export async function upsertExternalImage(
               discovered_at = excluded.discovered_at`
         await client.query(platformQuery, [digest, architectures, new Date()])
       }
+      return id
     })
 
     // Initialize SBOM status as 'pending' to ensure it's immediately available via the API
@@ -83,7 +96,9 @@ export async function upsertExternalImage(
     if (architectures.length === 0) {
       await adoptStoredSBOMPlatformStatuses(db, digest)
     }
+    return connectionId
   } catch (err) {
+    if (err instanceof MissingConnection) throw err;
     console.error(`upsertExternalImage error:`, err)
     throw new Error(`Failed to upsert external image: ${err instanceof Error ? err.message : 'Unknown error'}`)
   }
@@ -93,7 +108,7 @@ export async function listExternalImageTags(teamId: string, registry: string, im
   try {
     const db = getDB(await getParam("DB_URI"))
 
-    const query = `select image_tag from external_image_team where team_id = $1 and image_name = $2 and registry = $3`
+    const query = `select distinct image_tag from external_image_team where team_id = $1 and image_name = $2 and registry = $3`
     const result = await db.query(query, [teamId, imageName, registry])
 
     return result.rows.map((row) => row.image_tag)
@@ -243,7 +258,6 @@ export async function getExternalImageCredentials(teamId: string, registry: stri
     SELECT username, password
     FROM external_image_credential
     WHERE team_id = $1 AND registry = $2 AND image_name = $3
-    LIMIT 1
   `
   const result = await db.query(query, [teamId, registry, imageName])
 

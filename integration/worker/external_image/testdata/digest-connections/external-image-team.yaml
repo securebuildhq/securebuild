@@ -1,0 +1,49 @@
+database: securebuild
+name: external_image_team
+seedData:
+  rows:
+    - columns:
+        - column: team_id
+          value: {str: "legacy-team"}
+        - column: connection_id
+          value: {str: "00000000-0000-4000-8000-000000000001"}
+        - column: registry
+          value: {str: "registry.example.com"}
+        - column: image_name
+          value: {str: "shared/private-image"}
+        - column: image_tag
+          value: {str: "latest"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: next_check_digest_at
+          value: {str: "2025-01-01T00:00:00Z"}
+    - columns:
+        - column: team_id
+          value: {str: "legacy-team"}
+        - column: connection_id
+          value: {str: "00000000-0000-4000-8000-000000000002"}
+        - column: registry
+          value: {str: "registry.example.com"}
+        - column: image_name
+          value: {str: "shared/private-image"}
+        - column: image_tag
+          value: {str: "latest"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: next_check_digest_at
+          value: {str: "2025-01-01T00:00:00Z"}
+    - columns:
+        - column: team_id
+          value: {str: "legacy-team"}
+        - column: connection_id
+          value: {str: "00000000-0000-4000-8000-000000000003"}
+        - column: registry
+          value: {str: "registry.example.com"}
+        - column: image_name
+          value: {str: "shared/private-image"}
+        - column: image_tag
+          value: {str: "latest"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: next_check_digest_at
+          value: {str: "2100-01-01T00:00:00Z"}

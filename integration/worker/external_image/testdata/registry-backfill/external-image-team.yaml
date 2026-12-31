@@ -1,0 +1,83 @@
+database: securebuild
+name: external_image_team
+seedData:
+  rows:
+    - columns:
+        - column: team_id
+          value: {str: "a"}
+        - column: registry
+          value: {str: "example.org"}
+        - column: image_name
+          value: {str: "backend"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: image_tag
+          value: {str: "v1"}
+    - columns:
+        - column: team_id
+          value: {str: "a"}
+        - column: registry
+          value: {str: "example.org"}
+        - column: image_name
+          value: {str: "backend"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: image_tag
+          value: {str: "v2"}
+        - column: next_check_digest_at
+          value: {str: "2030-01-02T00:00:00Z"}
+    - columns:
+        - column: team_id
+          value: {str: "a"}
+        - column: registry
+          value: {str: "example.org"}
+        - column: image_name
+          value: {str: "frontend"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: image_tag
+          value: {str: "v1"}
+    - columns:
+        - column: team_id
+          value: {str: "a"}
+        - column: registry
+          value: {str: "example.org"}
+        - column: image_name
+          value: {str: "frontend"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: image_tag
+          value: {str: "v2"}
+    - columns:
+        - column: team_id
+          value: {str: "b"}
+        - column: registry
+          value: {str: "example.org"}
+        - column: image_name
+          value: {str: "backend"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: image_tag
+          value: {str: "v1"}
+    - columns:
+        - column: team_id
+          value: {str: "b"}
+        - column: registry
+          value: {str: "example.org"}
+        - column: image_name
+          value: {str: "backend"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: image_tag
+          value: {str: "v2"}
+    - columns:
+        - column: team_id
+          value: {str: "a"}
+        - column: registry
+          value: {str: "example.org"}
+        - column: image_name
+          value: {str: "public"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: image_tag
+          value: {str: "latest"}

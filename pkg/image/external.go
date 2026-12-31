@@ -104,6 +104,27 @@ func DecryptExternalRegistryPassword(ctx context.Context, password string) (stri
 	return "", fmt.Errorf("failed to decrypt password with primary key (%v) and base64-encoded fallback: %w", err, fallbackErr)
 }
 
+// EncryptExternalRegistryPassword uses the decoded secret like encryptPassword in credential-crypto.ts.
+func EncryptExternalRegistryPassword(ctx context.Context, clear string) (string, error) {
+	secret := param.GetParam(ctx).ExternalRegistryEncryptionSecret
+	if secret == "" {
+		return "", fmt.Errorf("external registry encryption secret is not set")
+	}
+	if clear == "" {
+		return "", fmt.Errorf("empty registry password")
+	}
+	key := sha256.Sum256([]byte(secret))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(gcm.Seal(nil, nil, []byte(clear), nil)), nil
+}
+
 func decryptExternalRegistryPasswordWithSecret(iv, encryptedData []byte, secret string) (string, error) {
 	// Create a 32-byte key from the secret using SHA-256.
 	hash := sha256.Sum256([]byte(secret))
