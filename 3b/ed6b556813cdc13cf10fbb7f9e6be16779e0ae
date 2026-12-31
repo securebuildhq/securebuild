@@ -1,0 +1,26 @@
+securebuild-api/app/api/v1/external-image/connections/[id]/route.ts
+  h_c3dbbb111e98c8 1-32
+securebuild-api/app/api/v1/external-image/route.ts
+  h_c3dbbb111e98c8 2,46-60,66,69,80-81,98,116,125
+securebuild-api/integration/api/v1/external-image/create.test.ts
+  h_c3dbbb111e98c8 4,9,32-132,334,467,469-470,478-480,483-485,492,511,529-531,544,546-550,553-555,557
+securebuild-api/integration/api/v1/external-image/seed-data/external-image-credential.yaml
+  h_c3dbbb111e98c8 1-17
+securebuild-api/integration/fixtures/environment.ts
+  h_c3dbbb111e98c8 25
+securebuild-api/lib/externalimage/connections.ts
+  h_c3dbbb111e98c8 1-68
+securebuild-api/lib/externalimage/externalimage.ts
+  h_c3dbbb111e98c8 14-15,29-31,35-36,42-55,59-67,82,99,101,111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3bed6b556813cdc13cf10fbb7f9e6be16779e0ae",
+  "prompts": {},
+  "humans": {
+    "h_c3dbbb111e98c8": {
+      "author": "Noah Campbell <noah.edward.campbell@gmail.com>"
+    }
+  }
+}
