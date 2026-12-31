@@ -1,10 +1,12 @@
 import * as path from 'path';
 import {
   SEED_TEAM_ID,
+  TEST_ENCRYPTION_SECRET,
   setupTestEnvironment,
   TestEnvironment,
 } from '../../../fixtures/environment';
 import { HttpClient } from '../../../fixtures/http-client';
+import { decryptPassword } from '@/lib/externalimage/credential-crypto';
 
 /**
  * Integration tests for POST/GET /api/v1/external-image (the "create" path).
@@ -25,6 +27,107 @@ describe('POST/GET /api/v1/external-image', () => {
 
   afterAll(async () => {
     await env.teardown();
+  });
+
+  const pair = { username: 'reader', password: 'synthetic' };
+  const register = (credentials?: unknown, connection_id?: string) =>
+    env.client.post('/api/v1/external-image', { image_url: env.createImage, credentials, connection_id });
+  const mutate = (method: 'PATCH' | 'DELETE', id: string, credentials?: unknown) =>
+    fetch(env.baseUrl + '/api/v1/external-image/connections/' + id, {
+      method, headers: { Authorization: 'Bearer ' + env.token, 'Content-Type': 'application/json' },
+      body: credentials ? JSON.stringify({ credentials }) : undefined,
+    });
+  const create = async () => {
+    const res = await register(pair);
+    expect(res.status).toBe(201);
+    const { connection_id } = res.data as { connection_id: string };
+    expect(connection_id).toBeTruthy();
+    return connection_id;
+  };
+
+  it('migrates a legacy tag and preserves its deadline and pending jobs', async () => {
+    const registry = env.createImage.split('/')[0];
+    const anonymous = await register();
+    expect(anonymous.status).toBe(201);
+    expect(anonymous.data).not.toHaveProperty('connection_id');
+    const jobs = `channel='external_image_sbom' AND payload->>'team_id'=$1
+      AND payload->>'registry'=$2 AND payload->>'image_name'='test-image' AND completed_at IS NULL`;
+    const queued = () => env.dbPool.query(`SELECT payload->>'connection_id' AS id FROM work_queue WHERE ${jobs}`, [SEED_TEAM_ID, registry]);
+    const pending = await queued();
+    expect(pending.rows.length).toBeGreaterThan(0);
+    expect(pending.rows[0].id).toBeNull();
+    // The test registry's port is allocated at runtime.
+    await env.dbPool.query("UPDATE external_image_credential SET registry=$1 WHERE registry='legacy.example.org'", [registry]);
+    const deadline = new Date(Date.now() + 86400000);
+    await env.dbPool.query(`UPDATE external_image_team SET next_check_digest_at=$3
+      WHERE team_id=$1 AND registry=$2 AND image_name='test-image' AND image_tag='latest'`, [SEED_TEAM_ID, registry, deadline]);
+    const id = await create();
+    const registrations = await env.dbPool.query(`SELECT connection_id, next_check_digest_at FROM external_image_team
+      WHERE team_id=$1 AND registry=$2 AND image_name='test-image' AND image_tag='latest'`, [SEED_TEAM_ID, registry]);
+    expect(registrations.rows).toEqual([{ connection_id: id, next_check_digest_at: deadline }]);
+    expect((await queued()).rows).toEqual(pending.rows);
+    const retained = await env.dbPool.query('SELECT username FROM external_image_credential WHERE registry=$1', [registry]);
+    expect(retained.rows).toEqual([{ username: 'legacy' }]);
+    await env.dbPool.query(`DELETE FROM work_queue WHERE ${jobs}`, [SEED_TEAM_ID, registry]);
+    const reused = await register(undefined, id);
+    expect(reused.status).toBe(201);
+    expect(reused.data).toHaveProperty('connection_id', id);
+    expect((await queued()).rows).toEqual(pending.rows.map(() => ({ id })));
+    expect((await mutate('DELETE', id)).status).toBe(204);
+    await env.dbPool.query(`DELETE FROM work_queue WHERE ${jobs}`, [SEED_TEAM_ID, registry]);
+    await env.dbPool.query("UPDATE external_image_credential SET registry='legacy.example.org' WHERE registry=$1", [registry]);
+  });
+
+  it('creates independent connections and updates only the supplied ID', async () => {
+    const originalSecret = process.env.EXTERNAL_REGISTRY_ENCRYPTION_SECRET;
+    process.env.EXTERNAL_REGISTRY_ENCRYPTION_SECRET = TEST_ENCRYPTION_SECRET;
+    try {
+      const a = await create();
+      const b = await create();
+      expect(a).not.toBe(b);
+      const read = async (id: string) => {
+        const result = await env.dbPool.query('SELECT username, password FROM external_image_registry_connection WHERE connection_id=$1', [id]);
+        const row = result.rows[0];
+        return { username: row.username, password: await decryptPassword(row.password) };
+      };
+      const replacement = { username: 'new-reader', password: 'updated' };
+      const updated = await register(replacement, a);
+      expect(updated.status).toBe(201);
+      expect(updated.data).toHaveProperty('connection_id', a);
+      expect(await read(a)).toEqual(replacement);
+      expect(await read(b)).toEqual(pair);
+      expect((await mutate('PATCH', a, pair)).status).toBe(204);
+      expect(await read(a)).toEqual(pair);
+      expect((await mutate('DELETE', a)).status).toBe(204);
+      expect((await register(undefined, a)).status).toBe(404);
+      expect((await register(pair, a)).status).toBe(404);
+      expect((await mutate('PATCH', a, pair)).status).toBe(404);
+      const remaining = await env.dbPool.query('SELECT connection_id FROM external_image_team WHERE connection_id=ANY($1::uuid[])', [[a,b]]);
+      expect(remaining.rows).toEqual([{ connection_id: b }]);
+      expect((await mutate('DELETE', b)).status).toBe(204);
+    } finally {
+      if (originalSecret === undefined) delete process.env.EXTERNAL_REGISTRY_ENCRYPTION_SECRET;
+      else process.env.EXTERNAL_REGISTRY_ENCRYPTION_SECRET = originalSecret;
+    }
+  });
+
+  it('rejects mismatched teams, ports, partial credentials and typed credentials with an ID', async () => {
+    const id = await create();
+    const registry = env.createImage.split('/')[0];
+    expect((await register({ username: 'reader' })).status).toBe(400);
+    for (const credentials of [
+      { type: 'basic', ...pair },
+      { type: 'ecr_authorization_token', username: 'AWS', password: 'temporary', expires_at: new Date(Date.now() + 3600000).toISOString() },
+    ]) {
+      expect((await register(credentials, id)).status).toBe(400);
+      expect((await mutate('PATCH', id, credentials)).status).toBe(400);
+    }
+    for (const [team, host] of [['other-team', registry], [SEED_TEAM_ID, registry.split(':')[0]]]) {
+      await env.dbPool.query('UPDATE external_image_registry_connection SET team_id=$2, registry=$3 WHERE connection_id=$1', [id, team, host]);
+      expect((await register(undefined, id)).status).toBe(404);
+      expect((await register(pair, id)).status).toBe(404);
+    }
+    expect((await mutate('DELETE', id)).status).toBe(204);
   });
 
   describe('Phase 1 — Create', () => {
@@ -228,7 +331,7 @@ describe('POST/GET /api/v1/external-image', () => {
         const { upsertExternalImage } = await import('@/lib/externalimage/externalimage');
         await upsertExternalImage(
           'test-registry.example.com', 'test-org/test-image', 'latest', env.existingDigest,
-          null, null, SEED_TEAM_ID, [], false,
+          SEED_TEAM_ID, [], false,
         );
       } finally {
         if (previousDBURI === undefined) delete process.env.DB_URI;
@@ -361,8 +464,10 @@ describe('POST/GET /api/v1/external-image', () => {
       }
     });
 
-    it('keeps legacy credentials compatible and scopes typed pull behavior to the submitting team', async () => {
+    it.each(['basic', 'ecr_authorization_token'])('keeps %s credentials scoped to the queued job', async type => {
       const registry = env.createImage.split('/')[0];
+      const username = type === 'basic' ? 'typed-user' : 'AWS';
+      const expires_at = type === 'basic' ? undefined : new Date(Date.now() + 3600000).toISOString();
       await env.dbPool.query(
         `DELETE FROM work_queue WHERE channel = 'external_image_sbom' AND payload->>'digest' = $1`,
         [createdDigest],
@@ -370,48 +475,21 @@ describe('POST/GET /api/v1/external-image', () => {
       await env.dbPool.query(`DELETE FROM external_image_sbom WHERE digest = $1`, [createdDigest]);
       await env.dbPool.query(`DELETE FROM external_image_sbom_platform_status WHERE digest = $1`, [createdDigest]);
 
-      const legacyResponse = await env.client.post('/api/v1/external-image', {
-        image_url: env.createImage,
-        credentials: { username: 'legacy-user', password: 'legacy-password' },
-      });
-      expect(legacyResponse.status).toBe(201);
-      const legacyBefore = await env.dbPool.query(
-        `SELECT username, password
-         FROM external_image_credential
-         WHERE team_id = $1 AND registry = $2 AND image_name = 'test-image'`,
+      const id = await create();
+      const connections = () => env.dbPool.query(
+        'SELECT connection_id, username, password FROM external_image_registry_connection WHERE team_id=$1 AND registry=$2',
         [SEED_TEAM_ID, registry],
       );
-      expect(legacyBefore.rows).toHaveLength(1);
-      expect(legacyBefore.rows[0].username).toBe('legacy-user');
-      expect(legacyBefore.rows[0].password).not.toBe('legacy-password');
-      await env.dbPool.query(
-        `INSERT INTO external_image_team
-           (team_id, registry, image_name, image_tag, created_at, digest_monitoring_enabled)
-         VALUES ('other-team', $1, 'test-image', 'latest', NOW(), true)`,
-        [registry],
-      );
-      const legacyMonitoring = await env.dbPool.query(
-        `SELECT team_id, digest_monitoring_enabled
-         FROM external_image_team
-         WHERE registry = $1 AND image_name = 'test-image' AND image_tag = 'latest'`,
-        [registry],
-      );
-      expect(legacyMonitoring.rows).toHaveLength(2);
-      expect(legacyMonitoring.rows).toEqual(expect.arrayContaining([
-        { team_id: SEED_TEAM_ID, digest_monitoring_enabled: true },
-        { team_id: 'other-team', digest_monitoring_enabled: true },
-      ]));
-
+      const before = await connections();
+      expect(before.rows).toHaveLength(1);
+      expect(before.rows[0].password).not.toBe(pair.password);
       await env.dbPool.query(
         `DELETE FROM work_queue WHERE channel = 'external_image_sbom' AND payload->>'digest' = $1`,
         [createdDigest],
       );
       await env.dbPool.query(`DELETE FROM external_image_sbom_platform_status WHERE digest = $1`, [createdDigest]);
 
-      const typedResponse = await env.client.post('/api/v1/external-image', {
-        image_url: env.createImage,
-        credentials: { type: 'basic', username: 'typed-user', password: 'typed-password' },
-      });
+      const typedResponse = await register({ type, username, password: 'typed-password', expires_at });
       expect(typedResponse.status).toBe(201);
       expect(typedResponse.data).toEqual(expect.objectContaining({
         enqueued: true,
@@ -430,6 +508,7 @@ describe('POST/GET /api/v1/external-image', () => {
 
       const queued = await env.dbPool.query(
         `SELECT q.payload->>'credential_id' AS credential_id,
+                q.payload->>'connection_id' AS connection_id,
                 q.payload->>'registry' AS queued_registry,
                 q.payload->>'image_name' AS queued_image_name,
                 c.credential_type,
@@ -447,8 +526,9 @@ describe('POST/GET /api/v1/external-image', () => {
       expect(queued.rows[0]).toEqual(expect.objectContaining({
         queued_registry: registry,
         queued_image_name: 'test-image',
-        credential_type: 'basic',
-        username: 'typed-user',
+        connection_id: null,
+        credential_type: type,
+        username,
         is_live: true,
       }));
       expect(queued.rows[0].credential_id).toBeTruthy();
@@ -461,44 +541,20 @@ describe('POST/GET /api/v1/external-image', () => {
         [SEED_TEAM_ID, registry],
       );
       expect(pullCredentialCount.rows).toEqual([{ count: 1 }]);
+      await env.dbPool.query('DELETE FROM external_image_pull_credential WHERE id=$1', [queued.rows[0].credential_id]);
 
-      const legacyAfter = await env.dbPool.query(
-        `SELECT username, password
-         FROM external_image_credential
-         WHERE team_id = $1 AND registry = $2 AND image_name = 'test-image'`,
+      expect(typedResponse.data).not.toHaveProperty('connection_id');
+      expect((await connections()).rows).toEqual(before.rows);
+      const monitoring = await env.dbPool.query(
+        `SELECT connection_id, digest_monitoring_enabled FROM external_image_team
+         WHERE team_id=$1 AND registry=$2 AND image_name='test-image' AND image_tag='latest'`,
         [SEED_TEAM_ID, registry],
       );
-      expect(legacyAfter.rows).toEqual(legacyBefore.rows);
-
-      const typedMonitoring = await env.dbPool.query(
-        `SELECT team_id, digest_monitoring_enabled
-         FROM external_image_team
-         WHERE registry = $1 AND image_name = 'test-image' AND image_tag = 'latest'`,
-        [registry],
-      );
-      expect(typedMonitoring.rows).toHaveLength(2);
-      expect(typedMonitoring.rows).toEqual(expect.arrayContaining([
-        { team_id: SEED_TEAM_ID, digest_monitoring_enabled: false },
-        { team_id: 'other-team', digest_monitoring_enabled: true },
+      expect(monitoring.rows).toEqual(expect.arrayContaining([
+        { connection_id: id, digest_monitoring_enabled: true },
+        { connection_id: '00000000-0000-0000-0000-000000000000', digest_monitoring_enabled: false },
       ]));
-
-      const resumedLegacyResponse = await env.client.post('/api/v1/external-image', {
-        image_url: env.createImage,
-        credentials: { username: 'legacy-user', password: 'legacy-password' },
-      });
-      expect(resumedLegacyResponse.status).toBe(201);
-
-      const resumedLegacyMonitoring = await env.dbPool.query(
-        `SELECT team_id, digest_monitoring_enabled
-         FROM external_image_team
-         WHERE registry = $1 AND image_name = 'test-image' AND image_tag = 'latest'`,
-        [registry],
-      );
-      expect(resumedLegacyMonitoring.rows).toHaveLength(2);
-      expect(resumedLegacyMonitoring.rows).toEqual(expect.arrayContaining([
-        { team_id: SEED_TEAM_ID, digest_monitoring_enabled: true },
-        { team_id: 'other-team', digest_monitoring_enabled: true },
-      ]));
+      expect((await mutate('DELETE', id)).status).toBe(204);
     });
   });
 
