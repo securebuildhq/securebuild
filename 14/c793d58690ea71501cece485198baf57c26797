@@ -1,0 +1,39 @@
+integration/worker/external_image/testdata/digest-connections/external-image-team.yaml
+  s_d3c2f29626bd28::t_76c2f3b02ae3d1 1-49
+integration/worker/external_image/testdata/digest-legacy/external-image-credential.yaml
+  s_d3c2f29626bd28::t_76c2f3b02ae3d1 1-17
+integration/worker/external_image/testdata/registry-backfill-late/external-image-team.yaml
+  s_d3c2f29626bd28::t_76c2f3b02ae3d1 1-15
+integration/worker/external_image/testdata/registry-backfill/external-image-tag.yaml
+  s_d3c2f29626bd28::t_76c2f3b02ae3d1 1-34
+integration/worker/external_image/registry_backfill_test.go
+  s_d3c2f29626bd28::t_7a4e4718a7aae0 36-37,110
+integration/worker/external_image/testdata/digest-connections/external-image-registry-connection.yaml
+  s_d3c2f29626bd28::t_76c2f3b02ae3d1 1-37
+integration/worker/external_image/testdata/registry-backfill/external-image-team.yaml
+  s_d3c2f29626bd28::t_76c2f3b02ae3d1 1-83
+integration/worker/external_image/external_image_test.go
+  s_d3c2f29626bd28::t_7a4e4718a7aae0 314-316,333,352,357-362,379
+integration/worker/external_image/testdata/digest-monitoring/external-image-team.yaml
+  s_d3c2f29626bd28::t_76c2f3b02ae3d1 1-28
+integration/worker/external_image/testdata/digest-monitoring/external-image-tag.yaml
+  s_d3c2f29626bd28::t_76c2f3b02ae3d1 1-21
+integration/worker/external_image/testdata/registry-backfill/external-image-credential.yaml
+  s_d3c2f29626bd28::t_76c2f3b02ae3d1 1-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "14c793d58690ea71501cece485198baf57c26797",
+  "prompts": {},
+  "sessions": {
+    "s_d3c2f29626bd28": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a30a-1d99-7d20-9aaf-4473a63b9542",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Noah Campbell <noah.edward.campbell@gmail.com>"
+    }
+  }
+}

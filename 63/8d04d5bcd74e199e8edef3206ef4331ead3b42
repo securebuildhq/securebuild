@@ -1,0 +1,27 @@
+securebuild-api/app/api/v1/external-image/connections/[id]/route.ts
+  s_d3c2f29626bd28::t_f3e55c8924c668 5-6,21-32
+securebuild-api/lib/externalimage/connections.ts
+  s_d3c2f29626bd28::t_a9f019e6e0f193 23
+securebuild-api/integration/api/v1/external-image/create.test.ts
+  s_d3c2f29626bd28::t_a9f019e6e0f193 137-154,162,173-178
+pkg/externalimage/registry_backfill.go
+  s_d3c2f29626bd28::t_be69aa250ac57c 64-65
+securebuild-api/app/api/v1/external-image/connections/route.ts
+  s_d3c2f29626bd28::t_a9f019e6e0f193 10-28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "638d04d5bcd74e199e8edef3206ef4331ead3b42",
+  "prompts": {},
+  "sessions": {
+    "s_d3c2f29626bd28": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a30a-1d99-7d20-9aaf-4473a63b9542",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Noah Campbell <noah.edward.campbell@gmail.com>"
+    }
+  }
+}
