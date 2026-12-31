@@ -49,7 +49,7 @@ func checkTagsForUpdatedDigests(ctx context.Context) error {
 	}
 
 	for _, externalImage := range externalImages {
-		username, password, err := GetExternalImageCredentials(ctx, externalImage.TeamID, externalImage.Registry, externalImage.ImageName)
+		username, password, err := GetConnectionCredentials(ctx, externalImage.TeamID, externalImage.Registry, externalImage.ImageName, externalImage.ConnectionID)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -57,7 +57,7 @@ func checkTagsForUpdatedDigests(ctx context.Context) error {
 			logger.Info("failed to get credentials", zap.String("registry", externalImage.Registry), zap.String("image_name", externalImage.ImageName), zap.Error(err))
 			// Update next_check_digest_at for all tags of this image to delay retry by 24 hours
 			nextCheck := time.Now().Add(time.Hour * 24).UTC()
-			if err := UpdateExternalImageTagNextCheckDigestAt(ctx, externalImage.Registry, externalImage.ImageName, externalImage.Tags, nextCheck); err != nil {
+			if err := updateNextDigestCheck(ctx, externalImage, externalImage.Tags, nextCheck); err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
@@ -79,7 +79,7 @@ func checkTagsForUpdatedDigests(ctx context.Context) error {
 				logger.Info("failed to get digest", zap.String("registry", externalImage.Registry), zap.String("image_name", externalImage.ImageName), zap.String("tag", tag), zap.Error(err))
 				// Update next_check_digest_at for this specific tag to delay retry by 24 hours
 				nextCheck := time.Now().Add(time.Hour * 24).UTC()
-				if err := UpdateExternalImageTagNextCheckDigestAt(ctx, externalImage.Registry, externalImage.ImageName, []string{tag}, nextCheck); err != nil {
+				if err := updateNextDigestCheck(ctx, externalImage, []string{tag}, nextCheck); err != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
@@ -124,7 +124,7 @@ func checkTagsForUpdatedDigests(ctx context.Context) error {
 			}
 
 			if currentDigest != externalImage.Digest {
-				if err := AddExternalImage(ctx, externalImage.Registry, externalImage.ImageName, tag, currentDigest, username, password); err != nil {
+				if err := AddExternalImage(ctx, externalImage.Registry, externalImage.ImageName, tag, currentDigest, "", ""); err != nil {
 					return fmt.Errorf("failed to add external image %s/%s:%s with new digest: %w", externalImage.Registry, externalImage.ImageName, tag, err)
 				}
 
@@ -132,6 +132,7 @@ func checkTagsForUpdatedDigests(ctx context.Context) error {
 				var enqueueErrors []error
 				for _, arch := range descriptor.Architectures {
 					p := listenertypes.ExternalImageSbomPayload{
+						ConnectionID:         externalImage.ConnectionID,
 						Digest:               currentDigest,
 						Arch:                 arch,
 						TeamID:               externalImage.TeamID,
@@ -162,7 +163,7 @@ func checkTagsForUpdatedDigests(ctx context.Context) error {
 		// Update next_check_digest_at for successfully checked tags (4 hour delay)
 		if len(successfulTags) > 0 {
 			next := time.Now().Add(time.Hour * 4).UTC()
-			if err := UpdateExternalImageTagNextCheckDigestAt(ctx, externalImage.Registry, externalImage.ImageName, successfulTags, next); err != nil {
+			if err := updateNextDigestCheck(ctx, externalImage, successfulTags, next); err != nil {
 				return fmt.Errorf("failed to update next check digest time for %s/%s: %w", externalImage.Registry, externalImage.ImageName, err)
 			}
 		}

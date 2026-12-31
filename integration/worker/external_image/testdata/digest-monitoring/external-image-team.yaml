@@ -1,0 +1,28 @@
+database: securebuild
+name: external_image_team
+seedData:
+  rows:
+    - columns:
+        - column: team_id
+          value: {str: "legacy-team"}
+        - column: registry
+          value: {str: "registry.example.com"}
+        - column: image_name
+          value: {str: "shared/private-image"}
+        - column: image_tag
+          value: {str: "latest"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+    - columns:
+        - column: team_id
+          value: {str: "typed-team"}
+        - column: registry
+          value: {str: "registry.example.com"}
+        - column: image_name
+          value: {str: "shared/private-image"}
+        - column: image_tag
+          value: {str: "latest"}
+        - column: created_at
+          value: {str: "2025-01-01T00:00:00Z"}
+        - column: digest_monitoring_enabled
+          value: {str: "false"}

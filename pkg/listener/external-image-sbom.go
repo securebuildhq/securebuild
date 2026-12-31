@@ -50,12 +50,12 @@ func WithMockResolveExternalImageArchitectures(ctx context.Context, mock func(co
 
 // getFetchSBOMFunc returns the SBOM fetch function from the context if injected,
 // otherwise falls back to the real implementation.
-func getFetchSBOMFunc(ctx context.Context, teamID, credentialID string) func(context.Context, string, string, string) ([]sbom.SBOMResult, error) {
+func getFetchSBOMFunc(ctx context.Context, teamID, credentialID, connectionID string) func(context.Context, string, string, string) ([]sbom.SBOMResult, error) {
 	if f, ok := ctx.Value(fetchSBOMFuncKey).(func(context.Context, string, string, string) ([]sbom.SBOMResult, error)); ok {
 		return f
 	}
 	return func(ctx context.Context, registry, imageName, digest string) ([]sbom.SBOMResult, error) {
-		return sbom.FetchSBOMWithPullCredential(ctx, teamID, credentialID, registry, imageName, digest)
+		return sbom.FetchSBOMWithPullCredential(ctx, teamID, credentialID, connectionID, registry, imageName, digest)
 	}
 }
 
@@ -84,7 +84,7 @@ func resolveExternalImageArchitectures(ctx context.Context, p types.ExternalImag
 		}
 		username, password = credential.Username, credential.Password
 	} else {
-		username, password, err = externalimage.GetExternalImageCredentials(ctx, p.TeamID, externalImage.Registry, externalImage.ImageName)
+		username, password, err = externalimage.GetConnectionCredentials(ctx, p.TeamID, externalImage.Registry, externalImage.ImageName, p.ConnectionID)
 	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -305,7 +305,7 @@ func handleExternalImageSbomInProcess(ctx context.Context, p types.ExternalImage
 		logger.Warnf("failed to set SBOM status to generating for digest %s: %s", p.Digest, err.Error())
 	}
 
-	sbomResults, err := getFetchSBOMFunc(ctx, p.TeamID, p.CredentialID)(ctx, externalImage.Registry, externalImage.ImageName, p.Digest)
+	sbomResults, err := getFetchSBOMFunc(ctx, p.TeamID, p.CredentialID, p.ConnectionID)(ctx, externalImage.Registry, externalImage.ImageName, p.Digest)
 	if err != nil {
 		recordSBOMFailure(ctx, p.Digest, p.Arch, externalimage.NewScanFailureError(externalimage.ErrFetchSBOM, fmt.Sprintf("failed to fetch SBOM: %s", err.Error())), true, attempt, maxAttempts)
 		return fmt.Errorf("failed to fetch sbom: %w", err)

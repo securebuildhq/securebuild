@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -286,27 +289,28 @@ func TestDigestMonitoringIsScopedToEachTeam(t *testing.T) {
 	defer persistence.ClosePool(ctx)
 
 	const (
-		registry  = "registry.example.com"
 		imageName = "shared/private-image"
 		imageTag  = "latest"
 		digest    = "sha256:team-scoped-monitoring-1234567890123456789012345678"
 	)
-	_, err = testDB.Pool.Exec(ctx, `
-		INSERT INTO external_image_tag
-			(registry, image_name, image_tag, created_at, last_submitted_at, digest,
-			 next_check_digest_at, next_scan_at)
-		VALUES ($1, $2, $3, NOW(), NOW(), $4, NOW() - INTERVAL '1 hour', NOW())
-	`, registry, imageName, imageTag, digest)
-	require.NoError(t, err)
-
-	_, err = testDB.Pool.Exec(ctx, `
-		INSERT INTO external_image_team
-			(team_id, registry, image_name, image_tag, created_at, digest_monitoring_enabled)
-		VALUES
-			('legacy-team', $1, $2, $3, NOW(), true),
-			('typed-team', $1, $2, $3, NOW(), false)
-	`, registry, imageName, imageTag)
-	require.NoError(t, err)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		user, _, _ := r.BasicAuth()
+		if user != "second" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.oci.image.index.v1+json")
+		_, _ = io.WriteString(w, `{"schemaVersion":2,"manifests":[{"platform":{"os":"linux","architecture":"amd64"}}]}`)
+	}))
+	defer server.Close()
+	const registry = "registry.example.com"
+	fixtures := filepath.Join(projectRoot, "integration", "worker", "external_image", "testdata")
+	require.NoError(t, testutil.ApplySchemaHero(ctx, testDB.ConnStr, filepath.Join(fixtures, "digest-monitoring"), true))
 
 	images, err := externalimage.ListExternalImagesNeedDigestCheck(ctx)
 	require.NoError(t, err)
@@ -316,6 +320,62 @@ func TestDigestMonitoringIsScopedToEachTeam(t *testing.T) {
 	assert.Equal(t, imageName, images[0].ImageName)
 	assert.Equal(t, digest, images[0].Digest)
 	assert.Equal(t, []string{imageTag}, images[0].Tags)
+
+	// Each connection gets its own check. The third connection isn't due yet.
+	_, err = testDB.Pool.Exec(ctx, "DELETE FROM external_image_team WHERE team_id='legacy-team'")
+	require.NoError(t, err)
+	const first = "00000000-0000-4000-8000-000000000001"
+	const second = "00000000-0000-4000-8000-000000000002"
+	param.GetParam(ctx).ExternalRegistryEncryptionSecret = "test-encryption-secret-32bytes!!"
+	require.NoError(t, testutil.ApplySchemaHero(ctx, testDB.ConnStr, filepath.Join(fixtures, "digest-connections"), true))
+	images, err = externalimage.ListExternalImagesNeedDigestCheck(ctx)
+	require.NoError(t, err)
+	require.Len(t, images, 2)
+	require.ElementsMatch(t, []string{first, second}, []string{images[0].ConnectionID, images[1].ConnectionID})
+	for id, want := range map[string]string{first: "first", second: "second"} {
+		username, password, err := externalimage.GetConnectionCredentials(ctx, "legacy-team", registry, imageName, id)
+		require.NoError(t, err)
+		assert.Equal(t, "old-test-token", password)
+		assert.Equal(t, want, username)
+	}
+	_, _, err = externalimage.GetConnectionCredentials(ctx, "typed-team", registry, imageName, first)
+	require.Error(t, err)
+	username, password, err := externalimage.GetConnectionCredentials(ctx, "legacy-team", registry, imageName, "")
+	require.NoError(t, err)
+	assert.Empty(t, username)
+	assert.Empty(t, password)
+
+	// An older client can still submit credentials for its own unpinned job.
+	require.NoError(t, testutil.ApplySchemaHero(ctx, testDB.ConnStr, filepath.Join(fixtures, "digest-legacy"), true))
+	username, _, err = externalimage.GetConnectionCredentials(ctx, "legacy-team", registry, imageName, "")
+	require.NoError(t, err)
+	assert.Equal(t, "legacy", username)
+
+	// Point the seeded registrations at the test server's dynamically assigned port.
+	host := strings.TrimPrefix(server.URL, "http://")
+	for _, table := range []string{"external_image_tag", "external_image_team", "external_image_registry_connection", "external_image_credential"} {
+		_, err = testDB.Pool.Exec(ctx, "UPDATE "+table+" SET registry=$1 WHERE registry=$2", host, registry)
+		require.NoError(t, err)
+	}
+	monitorCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go externalimage.StartMonitor(monitorCtx)
+	require.Eventually(t, func() bool {
+		var id string
+		err := testDB.Pool.QueryRow(ctx, `SELECT payload->>'connection_id' FROM work_queue
+			WHERE channel='external_image_sbom' AND payload->>'image_name'=$1`, imageName).Scan(&id)
+		return err == nil && id == second
+	}, 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool {
+		var scheduled bool
+		err := testDB.Pool.QueryRow(ctx, `SELECT count(*)=3 AND min(next_check_digest_at)>NOW()
+			AND max(next_check_digest_at) FILTER (WHERE connection_id=$1) >
+			    max(next_check_digest_at) FILTER (WHERE connection_id=$2)
+			AND max(next_check_digest_at) FILTER (WHERE connection_id NOT IN ($1,$2))='2100-01-01T00:00:00Z'
+			FROM external_image_team WHERE team_id='legacy-team' AND registry=$3 AND image_name=$4 AND image_tag=$5`,
+			first, second, host, imageName, imageTag).Scan(&scheduled)
+		return err == nil && scheduled
+	}, 5*time.Second, 50*time.Millisecond)
 }
 
 func TestExternalImageSBOMUsesSubmittedRegistrySource(t *testing.T) {

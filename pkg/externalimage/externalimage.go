@@ -898,15 +898,16 @@ func ListExternalImagesNeedDigestCheck(ctx context.Context) ([]*types.ExternalIm
 
 	now := time.Now()
 	query := `
-		select eit.team_id, et.digest, et.registry, et.image_name, array_agg(et.image_tag), max(et.created_at) as max_created_at
+		select eit.team_id, coalesce(nullif(eit.connection_id, '00000000-0000-0000-0000-000000000000')::text, ''),
+		       et.digest, et.registry, et.image_name, array_agg(et.image_tag), max(et.created_at) as max_created_at
 		from external_image_tag et
 		join external_image_team eit
 		  on eit.registry = et.registry
 		 and eit.image_name = et.image_name
 		 and eit.image_tag = et.image_tag
 		where eit.digest_monitoring_enabled = true
-		  and et.next_check_digest_at < $1
-		group by eit.team_id, et.digest, et.registry, et.image_name
+		  and coalesce(eit.next_check_digest_at, et.next_check_digest_at) < $1
+		group by eit.team_id, eit.connection_id, et.digest, et.registry, et.image_name
 		order by max_created_at desc
 	`
 
@@ -919,22 +920,23 @@ func ListExternalImagesNeedDigestCheck(ctx context.Context) ([]*types.ExternalIm
 	var externalImages []*types.ExternalImage
 
 	for rows.Next() {
-		var teamID, digest, registry, imageName string
+		var teamID, connectionID, digest, registry, imageName string
 		var tags []string
 		var createdAt time.Time
 
-		err := rows.Scan(&teamID, &digest, &registry, &imageName, &tags, &createdAt)
+		err := rows.Scan(&teamID, &connectionID, &digest, &registry, &imageName, &tags, &createdAt)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan external image row for digest check: %w", err)
 		}
 
 		externalImages = append(externalImages, &types.ExternalImage{
-			TeamID:    teamID,
-			Digest:    digest,
-			Registry:  registry,
-			ImageName: imageName,
-			Tags:      tags,
-			CreatedAt: createdAt,
+			TeamID:       teamID,
+			ConnectionID: connectionID,
+			Digest:       digest,
+			Registry:     registry,
+			ImageName:    imageName,
+			Tags:         tags,
+			CreatedAt:    createdAt,
 		})
 	}
 
@@ -1006,59 +1008,43 @@ func UpsertExternalImagePlatformInventory(ctx context.Context, digest string, ar
 	return nil
 }
 
-func UpdateExternalImageTagNextCheckDigestAt(ctx context.Context, registry string, imageName string, tags []string, nextCheckDigestAt time.Time) error {
-	if len(tags) == 0 {
-		return nil
-	}
-
+func updateNextDigestCheck(ctx context.Context, registration *types.ExternalImage, tags []string, next time.Time) error {
 	conn := persistence.MustGetPooledPostgresSession(ctx)
 	defer conn.Release()
 
-	query := `
-		update external_image_tag set next_check_digest_at = $1 
-		where registry = $2 and image_name = $3 and image_tag = ANY($4)
-	`
-
-	_, err := conn.Exec(ctx, query, nextCheckDigestAt, registry, imageName, tags)
-	if err != nil {
-		return fmt.Errorf("failed to update next check digest time for %s/%s with %d tags: %w", registry, imageName, len(tags), err)
-	}
-
-	return nil
+	_, err := conn.Exec(ctx, `
+		UPDATE external_image_team SET next_check_digest_at = $1
+		WHERE registry = $2 AND image_name = $3 AND image_tag = ANY($4)
+		  AND team_id = $5 AND connection_id = COALESCE(NULLIF($6, '')::uuid, '00000000-0000-0000-0000-000000000000')`,
+		next, registration.Registry, registration.ImageName, tags, registration.TeamID, registration.ConnectionID)
+	return err
 }
 
-func GetExternalImageCredentials(ctx context.Context, teamID string, registry string, imageName string) (string, string, error) {
+func GetConnectionCredentials(ctx context.Context, teamID, registry, imageName, connectionID string) (string, string, error) {
 	conn := persistence.MustGetPooledPostgresSession(ctx)
 	defer conn.Release()
 
-	query := `
-		select username, password
-		from external_image_credential
-		where registry = $1 and image_name = $2 and team_id = $3
-	`
-
-	row := conn.QueryRow(ctx, query, registry, imageName, teamID)
-
-	var username sql.NullString
-	var password sql.NullString
-	err := row.Scan(&username, &password)
-	if err != nil {
-		if err == pgx.ErrNoRows {
+	var username, encrypted string
+	var err error
+	if connectionID == "" {
+		err = conn.QueryRow(ctx, `SELECT username, password FROM external_image_credential
+			WHERE team_id=$1 AND registry=$2 AND image_name=$3`, teamID, registry, imageName).Scan(&username, &encrypted)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return "", "", nil
 		}
-		return "", "", fmt.Errorf("failed to scan external image credentials for team %s and image %s/%s: %w", teamID, registry, imageName, err)
+	} else {
+		err = conn.QueryRow(ctx, `
+			SELECT c.username, c.password FROM external_image_registry_connection c
+			WHERE c.team_id=$1 AND c.connection_id=$4 AND EXISTS (
+				SELECT 1 FROM external_image_team t WHERE t.team_id=c.team_id
+				  AND t.registry=$2 AND t.image_name=$3 AND t.connection_id=c.connection_id
+			)`, teamID, registry, imageName, connectionID).Scan(&username, &encrypted)
 	}
-
-	if !username.Valid || !password.Valid {
-		return "", "", nil
-	}
-
-	clearPassword, err := image.DecryptExternalRegistryPassword(ctx, password.String)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to get decrypted password for external image: %w", err)
+		return "", "", fmt.Errorf("looking up registry credentials: %w", err)
 	}
-
-	return username.String, clearPassword, nil
+	password, err := image.DecryptExternalRegistryPassword(ctx, encrypted)
+	return username, password, err
 }
 
 // MigrateScanStatusColumn migrates legacy external_image_scan rows and repairs

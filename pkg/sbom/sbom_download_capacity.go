@@ -44,6 +44,7 @@ var ErrNoBuilderAvailableForSbomDownload = fmt.Errorf("no builder available for 
 // directory on the builder. It allows the poller to discover downloads and know
 // which DB rows to update.
 type SbomDownloadMetadata struct {
+	ConnectionID string    `json:"connection_id,omitempty"`
 	TeamID       string    `json:"team_id,omitempty"`
 	CredentialID string    `json:"credential_id,omitempty"`
 	Digest       string    `json:"digest"`
@@ -56,6 +57,7 @@ type SbomDownloadMetadata struct {
 
 // SbomDownloadDirInfo tracks a single active SBOM download directory on a builder.
 type SbomDownloadDirInfo struct {
+	ConnectionID string
 	TeamID       string
 	CredentialID string
 	Digest       string
@@ -337,6 +339,7 @@ func InitSbomDownloadCapacityCache(ctx context.Context) (*SbomDownloadCapacityCa
 				}
 				activeDownloads = append(activeDownloads, SbomDownloadDirInfo{
 					TeamID:       d.Metadata.TeamID,
+					ConnectionID: d.Metadata.ConnectionID,
 					CredentialID: d.Metadata.CredentialID,
 					Digest:       d.Metadata.Digest,
 					Arch:         d.Metadata.Arch,

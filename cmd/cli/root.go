@@ -25,6 +25,7 @@ func RootCmd() *cobra.Command {
 	rootCmd.AddCommand(MigratePackageSelectorsCmd())
 	rootCmd.AddCommand(MigrateBuildPriorityCmd())
 	rootCmd.AddCommand(BackfillExternalImageFixedCountsCmd())
+	rootCmd.AddCommand(BackfillRegistryConnectionsCmd())
 	rootCmd.AddCommand(ScheduleLegacyScanCleanupCmd())
 	return &rootCmd
 }
