@@ -21,9 +21,9 @@ func BackfillRegistryConnections(ctx context.Context, db *pgx.Conn, excludeTeam 
 	// can straddle a batch boundary without losing any registrations.
 	const candidates = `
 		SELECT c.team_id, c.registry, c.image_name, c.username, c.password,
-			EXISTS (SELECT 1 FROM external_image_team t
+			ARRAY(SELECT DISTINCT t.connection_id::text FROM external_image_team t
 				WHERE (t.team_id,t.registry,t.image_name) = (c.team_id,c.registry,c.image_name)
-				AND t.connection_id <> '00000000-0000-0000-0000-000000000000')
+				AND t.connection_id <> '00000000-0000-0000-0000-000000000000' LIMIT 2)
 		FROM external_image_credential c
 		WHERE ($1 = '' OR c.team_id <> $1)
 		AND (c.image_name,c.registry,c.team_id) > ($2,$3,$4)
@@ -34,7 +34,7 @@ func BackfillRegistryConnections(ctx context.Context, db *pgx.Conn, excludeTeam 
 		ORDER BY c.image_name,c.registry,c.team_id LIMIT 100`
 	type credential struct {
 		team, registry, repo, username, password string
-		mixed                                    bool
+		ids                                      []string
 	}
 	var team, host, repo string
 	var eligible, migrated, skipped int
@@ -45,7 +45,7 @@ func BackfillRegistryConnections(ctx context.Context, db *pgx.Conn, excludeTeam 
 		}
 		batch, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (credential, error) {
 			var c credential
-			err := row.Scan(&c.team, &c.registry, &c.repo, &c.username, &c.password, &c.mixed)
+			err := row.Scan(&c.team, &c.registry, &c.repo, &c.username, &c.password, &c.ids)
 			return c, err
 		})
 		if err != nil {
@@ -56,31 +56,61 @@ func BackfillRegistryConnections(ctx context.Context, db *pgx.Conn, excludeTeam 
 		}
 		for _, c := range batch {
 			team, host, repo = c.team, c.registry, c.repo
-			if c.mixed {
-				fmt.Fprintf(out, "manual review team=%s %s/%s has both legacy and connected registrations\n", team, host, repo)
+			if len(c.ids) > 1 {
+				fmt.Fprintf(out, "manual review team=%s %s/%s has multiple connections\n", team, host, repo)
 				skipped++
 				continue
 			}
-			// Older passwords were encrypted using the base64-encoded secret.
-			// Re-encrypt them with the decoded secret so the API can read them.
-			password, err := image.ReencryptExternalRegistryPassword(ctx, c.password)
-			if err != nil || c.username == "" {
+			clear, err := image.DecryptExternalRegistryPassword(ctx, c.password)
+			if err != nil || clear == "" || c.username == "" {
 				fmt.Fprintf(out, "manual review team=%s %s/%s has unusable credentials\n", team, host, repo)
 				skipped++
 				continue
 			}
-			eligible++
-			if dryRun {
-				fmt.Fprintf(out, "would migrate team=%s %s/%s\n", team, host, repo)
-				continue
-			}
 			var id string
+			var reviewReason string
 			err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+				if len(c.ids) == 1 {
+					id = c.ids[0]
+					var encrypted string
+					var duplicateTag bool
+					err := tx.QueryRow(ctx, `
+						SELECT password, EXISTS (
+							SELECT 1 FROM external_image_team legacy
+							JOIN external_image_team linked USING (team_id, registry, image_name, image_tag)
+							WHERE legacy.team_id=$1 AND legacy.registry=$2 AND legacy.image_name=$5
+							  AND legacy.connection_id='00000000-0000-0000-0000-000000000000'
+							  AND legacy.digest_monitoring_enabled AND linked.connection_id=$3
+						)
+						FROM external_image_registry_connection
+						WHERE team_id=$1 AND registry=$2 AND connection_id=$3 AND username=$4
+						FOR SHARE`, team, host, id, c.username, repo).Scan(&encrypted, &duplicateTag)
+					if err == pgx.ErrNoRows {
+						reviewReason = "no matching connection for username"
+						return nil
+					}
+					if err != nil {
+						return err
+					}
+					if duplicateTag {
+						reviewReason = "same tag registered with and without a connection"
+						return nil
+					}
+					// Matching tokens can have different ciphertext, even with the same key.
+					current, err := image.DecryptExternalRegistryPassword(ctx, encrypted)
+					if err != nil || current != clear {
+						reviewReason = "could not match connection credentials"
+						return nil
+					}
+				}
+				if dryRun {
+					return nil
+				}
 				// Lock and recheck the credential before moving any registrations.
 				err := tx.QueryRow(ctx, `
-					SELECT gen_random_uuid()::text FROM external_image_credential
+					SELECT COALESCE(NULLIF($6::text,''),gen_random_uuid()::text) FROM external_image_credential
 					WHERE team_id=$1 AND registry=$2 AND image_name=$3 AND username=$4 AND password=$5
-					FOR UPDATE`, team, host, repo, c.username, c.password).Scan(&id)
+					FOR UPDATE`, team, host, repo, c.username, c.password, id).Scan(&id)
 				if err != nil {
 					return err
 				}
@@ -94,12 +124,21 @@ func BackfillRegistryConnections(ctx context.Context, db *pgx.Conn, excludeTeam 
 					AND connection_id='00000000-0000-0000-0000-000000000000'
 					AND NOT EXISTS (SELECT 1 FROM external_image_team
 						WHERE team_id=$1 AND registry=$2 AND image_name=$3
-						AND connection_id<>'00000000-0000-0000-0000-000000000000')`, team, host, repo, id)
+						AND connection_id<>'00000000-0000-0000-0000-000000000000'
+						AND connection_id<>$4)`, team, host, repo, id)
 				if err != nil {
 					return err
 				}
 				if tag.RowsAffected() == 0 {
 					return fmt.Errorf("registrations changed during migration, rerun after checking writers")
+				}
+				if len(c.ids) == 1 {
+					return nil
+				}
+				// Migrate passwords encrypted with the base64-encoded secret to the API's decoded secret.
+				password, err := image.EncryptExternalRegistryPassword(ctx, clear)
+				if err != nil {
+					return err
 				}
 				_, err = tx.Exec(ctx, `INSERT INTO external_image_registry_connection
 					(connection_id, team_id, registry, username, password) VALUES ($1,$2,$3,$4,$5)`,
@@ -108,6 +147,16 @@ func BackfillRegistryConnections(ctx context.Context, db *pgx.Conn, excludeTeam 
 			})
 			if err != nil {
 				return fmt.Errorf("migrate team=%s %s/%s: %w", team, host, repo, err)
+			}
+			if reviewReason != "" {
+				fmt.Fprintf(out, "manual review team=%s %s/%s %s\n", team, host, repo, reviewReason)
+				skipped++
+				continue
+			}
+			eligible++
+			if dryRun {
+				fmt.Fprintf(out, "would migrate team=%s %s/%s\n", team, host, repo)
+				continue
 			}
 			migrated++
 			fmt.Fprintf(out, "team=%s %s/%s connection_id=%s\n", team, host, repo, id)

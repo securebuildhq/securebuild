@@ -103,6 +103,44 @@ func TestRegistryConnectionBackfill(t *testing.T) {
 	require.NoError(t, externalimage.BackfillRegistryConnections(ctx, conn.Conn(), "", false, &out))
 	require.Contains(t, out.String(), "eligible=1 migrated=1")
 	require.NoError(t, testutil.ApplySchemaHero(ctx, db.ConnStr, filepath.Join(fixtures, "registry-backfill-late"), true))
+	// A second connection on the same repo is ambiguous even with identical credentials.
+	_, err = conn.Exec(ctx, `UPDATE external_image_team SET image_name='backend',image_tag='other'
+		WHERE team_id='a' AND image_name='frontend' AND image_tag='v1'`)
+	require.NoError(t, err)
+	require.ErrorContains(t, run(false), "manual review")
+	require.Contains(t, out.String(), "multiple connections")
+	_, err = conn.Exec(ctx, `UPDATE external_image_team SET image_name='frontend',image_tag='v1'
+		WHERE team_id='a' AND image_name='backend' AND image_tag='other'`)
+	require.NoError(t, err)
+
+	// A rotated password must not be overwritten or used for the old tag.
+	setLegacyToken := func(token string) {
+		t.Helper()
+		encrypted := base64.StdEncoding.EncodeToString(gcm.Seal(nil, nil, []byte(token), nil))
+		_, err := conn.Exec(ctx, `UPDATE external_image_credential SET password=$1
+			WHERE team_id='a' AND image_name='backend'`, encrypted)
+		require.NoError(t, err)
+	}
+	setLegacyToken("different-token")
+	require.ErrorContains(t, run(true), "manual review")
 	require.ErrorContains(t, run(false), "manual review")
 	require.Contains(t, out.String(), "migrated=0 skipped=1")
+	setLegacyToken("old-test-token")
+	_, err = conn.Exec(ctx, `UPDATE external_image_team SET image_tag='late'
+		WHERE team_id='a' AND image_name='backend' AND image_tag='v1'`)
+	require.NoError(t, err)
+	require.ErrorContains(t, run(false), "manual review")
+	require.Contains(t, out.String(), "same tag")
+	_, err = conn.Exec(ctx, `UPDATE external_image_team SET image_tag='v1'
+		WHERE team_id='a' AND image_name='backend' AND image_tag='late'
+		AND connection_id<>'00000000-0000-0000-0000-000000000000'`)
+	require.NoError(t, err)
+	require.NoError(t, run(true))
+	require.Contains(t, out.String(), "eligible=1 migrated=0")
+	require.NoError(t, run(false))
+	require.Contains(t, out.String(), "migrated=1")
+	require.NoError(t, conn.QueryRow(ctx, `SELECT count(DISTINCT connection_id), count(*)
+		FROM external_image_team WHERE team_id='a' AND image_name='backend'`).Scan(&connections, &tags))
+	require.Equal(t, 1, connections)
+	require.Equal(t, 3, tags)
 }
