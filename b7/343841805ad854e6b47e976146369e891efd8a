@@ -1,0 +1,23 @@
+pkg/image/external.go
+  s_d3c2f29626bd28::t_15db95c8be78a3 107-111,116
+integration/worker/external_image/registry_backfill_test.go
+  s_d3c2f29626bd28::t_15db95c8be78a3 106-125,128-145
+pkg/externalimage/registry_backfill.go
+  s_d3c2f29626bd28::t_15db95c8be78a3 24,26,37,48,59-60,64-65,71,73-108,111,113,127-128,135-142,151-160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b7343841805ad854e6b47e976146369e891efd8a",
+  "prompts": {},
+  "sessions": {
+    "s_d3c2f29626bd28": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a30a-1d99-7d20-9aaf-4473a63b9542",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Noah Campbell <noah.edward.campbell@gmail.com>"
+    }
+  }
+}
