@@ -1,0 +1,19 @@
+securebuild-api/lib/externalimage/externalimage.ts
+  s_d3c2f29626bd28::t_78d49cff474a1c 276,288,306-307,309,311,507,891,893,895,1179-1181,1185,1208,1229-1232,1235,1237
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e8a4887366d569257ca7ec36fe0a6af98b205c73",
+  "prompts": {},
+  "sessions": {
+    "s_d3c2f29626bd28": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a30a-1d99-7d20-9aaf-4473a63b9542",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Noah Campbell <noah.edward.campbell@gmail.com>"
+    }
+  }
+}
